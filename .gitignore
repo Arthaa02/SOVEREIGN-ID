@@ -1,0 +1,30 @@
+# Environment & Secrets
+.env
+backend/.env
+frontend/.env.local
+
+# Private Keys & OpenSSL Serials (generated locally via scripts/generate_certs.*)
+certs/*.key
+certs/*.srl
+
+# Python & Virtual Environments
+venv/
+.venv/
+backend/venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite3
+.pytest_cache/
+
+# Node / Next.js
+node_modules/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+*.tsbuildinfo
+
+# Local runtime uploads / scratch
+backend/data/
+*.log

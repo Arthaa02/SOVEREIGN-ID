@@ -11,12 +11,14 @@ Also registers the `03_deepfake_unauth.jpg` TrustMark manifest in the local data
 from __future__ import annotations
 
 import io
+import json
 import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+from sqlalchemy import select
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = REPO_ROOT / "backend"
@@ -24,6 +26,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.db.database import SessionLocal, init_db
+from app.db.models import SoftBindingRegistry
 from app.modules.c2pa_service import sign_ai_dual_binding, sign_organic
 from app.modules.forensics import analyze_signal_forensics
 
@@ -194,6 +197,24 @@ def generate_all_samples() -> None:
             consent_token_id=None,
             embed_watermark=True,
         )
+        reg_row = db.execute(
+            select(SoftBindingRegistry).where(SoftBindingRegistry.manifest_id == meta_03["manifest_id"])
+        ).scalar_one_or_none()
+        if reg_row is not None:
+            seed_payload = [
+                {
+                    "manifest_id": reg_row.manifest_id,
+                    "alg": reg_row.alg,
+                    "watermark_value": reg_row.watermark_value,
+                    "content_sha256": reg_row.content_sha256,
+                    "perceptual_hash": reg_row.perceptual_hash,
+                    "manifest_json": reg_row.manifest_json,
+                }
+            ]
+            (samples_dir / "soft_binding_seed.json").write_text(
+                json.dumps(seed_payload, indent=2),
+                encoding="utf-8",
+            )
     (samples_dir / "03_deepfake_unauth.jpg").write_bytes(signed_03)
     f03 = analyze_signal_forensics(signed_03)
     print(

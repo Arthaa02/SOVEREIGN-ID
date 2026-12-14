@@ -9,12 +9,14 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.db.database import init_db
+from app.db.seed import seed_soft_binding_registry
 from app.routers import provider, pse, saman, vault
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     init_db()
+    seed_soft_binding_registry()
     yield
 
 
@@ -34,6 +36,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
+        allow_origin_regex=r"^https://.*\.vercel\.app$",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -58,6 +61,7 @@ def create_app() -> FastAPI:
             "status": "ok",
             "service": settings.app_name,
             "version": settings.app_version,
+            "database_backend": settings.database_dialect,
             "sandbox_badges": {
                 "psre_mode": settings.psre_mode,
                 "tsa_mode": settings.tsa_mode,

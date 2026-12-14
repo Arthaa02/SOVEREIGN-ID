@@ -24,8 +24,10 @@ class Settings(BaseSettings):
     app_name: str = "SOVEREIGN-ID PoC/MVP API"
     app_version: str = "1.0.0-poc"
 
-    # Database (SQLite local dev default; supports PostgreSQL / Supabase via DATABASE_URL)
-    database_url: str = f"sqlite:///{(BACKEND_DIR / 'sovereign_id.db').as_posix()}"
+    # Database (SQLite local dev default; supports PostgreSQL / Neon / Supabase via DATABASE_URL or POSTGRES_URL)
+    database_url: str = ""
+    postgres_url: str = ""
+    database_url_pooled: str = ""
 
     # Explicit Sandbox Simulation Badges (Rule 2)
     psre_mode: str = "LOCAL_PSRE_SIMULATION"
@@ -57,8 +59,10 @@ class Settings(BaseSettings):
     # Consent token expiration
     consent_token_ttl_minutes: int = 30
 
-    # CORS origins
+    # CORS origins (Vercel deployment URLs are also included automatically if present)
     allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    vercel_url: str = ""
+    vercel_project_production_url: str = ""
 
     def resolve_path(self, raw_path: str) -> Path:
         """Resolve relative paths against BACKEND_DIR, supporting both repo root and backend cwd."""
@@ -75,19 +79,43 @@ class Settings(BaseSettings):
 
     @property
     def resolved_database_url(self) -> str:
-        """Resolve relative SQLite paths consistently against BACKEND_DIR regardless of CWD."""
-        url = self.database_url
-        if url.startswith("sqlite:///") and not url.startswith("sqlite:///:memory:"):
-            raw_db_path = url[len("sqlite:///") :]
+        """Resolve PostgreSQL URLs (Neon/Supabase/Vercel Marketplace) or relative SQLite paths."""
+        raw = (
+            self.database_url.strip()
+            or self.database_url_pooled.strip()
+            or self.postgres_url.strip()
+            or f"sqlite:///{(BACKEND_DIR / 'sovereign_id.db').as_posix()}"
+        )
+        # Normalize standard PostgreSQL URI schemes for SQLAlchemy 2.0 + psycopg v3
+        if raw.startswith("postgres://"):
+            return "postgresql+psycopg://" + raw[len("postgres://") :]
+        if raw.startswith("postgresql://"):
+            return "postgresql+psycopg://" + raw[len("postgresql://") :]
+        if raw.startswith("postgresql+psycopg2://"):
+            return "postgresql+psycopg://" + raw[len("postgresql+psycopg2://") :]
+
+        if raw.startswith("sqlite:///") and not raw.startswith("sqlite:///:memory:"):
+            raw_db_path = raw[len("sqlite:///") :]
             p = Path(raw_db_path)
             if not p.is_absolute():
                 resolved = (BACKEND_DIR / p).resolve()
                 return f"sqlite:///{resolved.as_posix()}"
-        return url
+        return raw
+
+    @property
+    def database_dialect(self) -> str:
+        """Return safe database dialect label ('postgresql' or 'sqlite') without exposing credentials."""
+        return "postgresql" if self.resolved_database_url.startswith("postgresql") else "sqlite"
 
     @property
     def cors_origins(self) -> List[str]:
-        return [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+        origins = [o.strip() for o in self.allowed_origins.split(",") if o.strip()]
+        for host in (self.vercel_url.strip(), self.vercel_project_production_url.strip()):
+            if host:
+                origin = host if host.startswith("http") else f"https://{host}"
+                if origin not in origins:
+                    origins.append(origin)
+        return origins
 
 
 @lru_cache

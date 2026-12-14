@@ -23,7 +23,7 @@ def _utc(dt: datetime | None) -> datetime | None:
         return None
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
-from app.db.database import get_db
+from app.db.database import get_db, is_valid_uuid
 from app.db.models import BlockedHash, ConsentToken, MediaAudit, TakedownCase, VaultIdentity
 from app.modules.saman_engine import (
     create_takedown_case,
@@ -84,6 +84,8 @@ def report_biometric_abuse(
     db: Session = Depends(get_db),
 ) -> TakedownCaseResponse:
     """File a victim (ZKP-verified) or Trusted Flagger report for YELLOW/RED audited media."""
+    if not is_valid_uuid(payload.audit_id):
+        raise HTTPException(status_code=404, detail=f"MediaAudit tidak ditemukan: {payload.audit_id}")
     audit = db.execute(select(MediaAudit).where(MediaAudit.audit_id == payload.audit_id)).scalar_one_or_none()
     if audit is None:
         raise HTTPException(status_code=404, detail=f"MediaAudit tidak ditemukan: {payload.audit_id}")
@@ -111,6 +113,8 @@ def report_biometric_abuse(
         zkp_proof = payload.zkp_proof_json
         scope = "abuse_report"
         if payload.consent_token_id and not zkp_proof:
+            if not is_valid_uuid(payload.consent_token_id):
+                raise HTTPException(status_code=403, detail="Token ZKP pelapor tidak valid.")
             tok = db.execute(
                 select(ConsentToken).where(ConsentToken.token_id == payload.consent_token_id)
             ).scalar_one_or_none()
@@ -163,6 +167,8 @@ def list_saman_cases(db: Session = Depends(get_db)) -> list[TakedownCaseResponse
 @router.get("/cases/{case_id}", response_model=TakedownCaseResponse)
 def get_saman_case(case_id: str, db: Session = Depends(get_db)) -> TakedownCaseResponse:
     """Inspect a specific SAMAN 2.0 case including MK 311 notice and Dual Evidence details."""
+    if not is_valid_uuid(case_id):
+        raise HTTPException(status_code=404, detail=f"Kasus SAMAN tidak ditemukan: {case_id}")
     case_row = db.execute(select(TakedownCase).where(TakedownCase.case_id == case_id)).scalar_one_or_none()
     if case_row is None:
         raise HTTPException(status_code=404, detail=f"Kasus SAMAN tidak ditemukan: {case_id}")
@@ -208,6 +214,8 @@ def resolve_case_counter_notice(
     db: Session = Depends(get_db),
 ) -> TakedownCaseResponse:
     """Resolve an active counter-notice within the 1 x 24 hour SLA (RESTORE or UPHOLD_TAKEDOWN)."""
+    if not is_valid_uuid(case_id):
+        raise HTTPException(status_code=404, detail=f"Kasus SAMAN tidak ditemukan: {case_id}")
     case_row = db.execute(select(TakedownCase).where(TakedownCase.case_id == case_id)).scalar_one_or_none()
     if case_row is None:
         raise HTTPException(status_code=404, detail=f"Kasus SAMAN tidak ditemukan: {case_id}")

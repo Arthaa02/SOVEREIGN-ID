@@ -11,8 +11,20 @@ import type {
   VaultIdentitySummary,
 } from "./types";
 
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") || "http://localhost:8000";
+export function getApiBaseUrl(): string {
+  const envUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
+  if (envUrl !== undefined) {
+    // Explicit empty string ("") routes `/api/*` via same-origin Vercel Services rewrite
+    return envUrl.trim().replace(/\/$/, "");
+  }
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host !== "localhost" && host !== "127.0.0.1") {
+      return "";
+    }
+  }
+  return "http://localhost:8000";
+}
 
 async function handleJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -29,13 +41,13 @@ async function handleJson<T>(res: Response): Promise<T> {
 }
 
 export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/health`, { cache: "no-store" });
+  const res = await fetch(`${getApiBaseUrl()}/api/health`, { cache: "no-store" });
   return handleJson<HealthResponse>(res);
 }
 
 // --- Pillar 1: Vault ---
 export async function listIdentities(): Promise<VaultIdentitySummary[]> {
-  const res = await fetch(`${API_BASE_URL}/api/vault/identities`, { cache: "no-store" });
+  const res = await fetch(`${getApiBaseUrl()}/api/vault/identities`, { cache: "no-store" });
   return handleJson<VaultIdentitySummary[]>(res);
 }
 
@@ -46,7 +58,7 @@ export async function enrollIdentity(
   const form = new FormData();
   form.append("display_alias", displayAlias);
   form.append("file", file);
-  const res = await fetch(`${API_BASE_URL}/api/vault/enroll`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/vault/enroll`, {
     method: "POST",
     body: form,
   });
@@ -62,7 +74,7 @@ export async function createConsentToken(
   form.append("did", did);
   form.append("scope", scope);
   form.append("file", file);
-  const res = await fetch(`${API_BASE_URL}/api/vault/consent-token`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/vault/consent-token`, {
     method: "POST",
     body: form,
   });
@@ -70,14 +82,14 @@ export async function createConsentToken(
 }
 
 export async function listTokensForDid(did: string): Promise<ConsentTokenResponse[]> {
-  const res = await fetch(`${API_BASE_URL}/api/vault/tokens/${encodeURIComponent(did)}`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/vault/tokens/${encodeURIComponent(did)}`, {
     cache: "no-store",
   });
   return handleJson<ConsentTokenResponse[]>(res);
 }
 
 export async function revokeDid(did: string): Promise<{ did: string; revoked: boolean; message: string }> {
-  const res = await fetch(`${API_BASE_URL}/api/vault/revoke/${encodeURIComponent(did)}`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/vault/revoke/${encodeURIComponent(did)}`, {
     method: "POST",
   });
   return handleJson(res);
@@ -85,12 +97,12 @@ export async function revokeDid(did: string): Promise<{ did: string; revoked: bo
 
 // --- Pillar 2 & PSE Feed ---
 export async function listSamples(): Promise<SampleInfo[]> {
-  const res = await fetch(`${API_BASE_URL}/api/samples`, { cache: "no-store" });
+  const res = await fetch(`${getApiBaseUrl()}/api/samples`, { cache: "no-store" });
   return handleJson<SampleInfo[]>(res);
 }
 
 export function getSampleImageUrl(filename: string): string {
-  return `${API_BASE_URL}/api/samples/${encodeURIComponent(filename)}`;
+  return `${getApiBaseUrl()}/api/samples/${encodeURIComponent(filename)}`;
 }
 
 export async function fetchSampleAsFile(filename: string): Promise<File> {
@@ -103,7 +115,7 @@ export async function fetchSampleAsFile(filename: string): Promise<File> {
 }
 
 export async function listPseAudits(): Promise<MediaAuditResponse[]> {
-  const res = await fetch(`${API_BASE_URL}/api/pse/audits`, { cache: "no-store" });
+  const res = await fetch(`${getApiBaseUrl()}/api/pse/audits`, { cache: "no-store" });
   return handleJson<MediaAuditResponse[]>(res);
 }
 
@@ -114,7 +126,7 @@ export async function uploadPseMedia(
   const form = new FormData();
   form.append("file", file);
   form.append("uploader_handle", uploaderHandle);
-  const res = await fetch(`${API_BASE_URL}/api/pse/upload`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/pse/upload`, {
     method: "POST",
     body: form,
   });
@@ -130,7 +142,7 @@ export async function signOrganicViaProvider(
   if (consentTokenId?.trim()) {
     form.append("consent_token_id", consentTokenId.trim());
   }
-  const res = await fetch(`${API_BASE_URL}/api/provider/sign-organic`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/provider/sign-organic`, {
     method: "POST",
     body: form,
   });
@@ -172,7 +184,7 @@ export async function signAiViaProvider(
   if (consentTokenId?.trim()) {
     form.append("consent_token_id", consentTokenId.trim());
   }
-  const res = await fetch(`${API_BASE_URL}/api/provider/sign-ai`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/provider/sign-ai`, {
     method: "POST",
     body: form,
   });
@@ -201,12 +213,12 @@ export async function signAiViaProvider(
 
 // --- Pillar 3: SAMAN 2.0 ---
 export async function listSamanCases(): Promise<TakedownCaseResponse[]> {
-  const res = await fetch(`${API_BASE_URL}/api/saman/cases`, { cache: "no-store" });
+  const res = await fetch(`${getApiBaseUrl()}/api/saman/cases`, { cache: "no-store" });
   return handleJson<TakedownCaseResponse[]>(res);
 }
 
 export async function listBlockedHashes(): Promise<BlockedHashRecord[]> {
-  const res = await fetch(`${API_BASE_URL}/api/saman/blocked-hashes`, { cache: "no-store" });
+  const res = await fetch(`${getApiBaseUrl()}/api/saman/blocked-hashes`, { cache: "no-store" });
   return handleJson<BlockedHashRecord[]>(res);
 }
 
@@ -218,7 +230,7 @@ export async function reportToSaman(payload: {
   consent_token_id?: string;
   report_notes?: string;
 }): Promise<TakedownCaseResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/saman/report`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/saman/report`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -227,7 +239,7 @@ export async function reportToSaman(payload: {
 }
 
 export async function executeCaseTakedown(caseId: string): Promise<TakedownCaseResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/saman/cases/${encodeURIComponent(caseId)}/takedown`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/saman/cases/${encodeURIComponent(caseId)}/takedown`, {
     method: "POST",
   });
   return handleJson<TakedownCaseResponse>(res);
@@ -239,7 +251,7 @@ export async function submitCounterNotice(
   evidenceUrl?: string
 ): Promise<TakedownCaseResponse> {
   const res = await fetch(
-    `${API_BASE_URL}/api/saman/cases/${encodeURIComponent(caseId)}/counter-notice`,
+    `${getApiBaseUrl()}/api/saman/cases/${encodeURIComponent(caseId)}/counter-notice`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -255,7 +267,7 @@ export async function resolveCounterNotice(
   reviewerNote?: string
 ): Promise<TakedownCaseResponse> {
   const res = await fetch(
-    `${API_BASE_URL}/api/saman/cases/${encodeURIComponent(caseId)}/counter-notice/resolve`,
+    `${getApiBaseUrl()}/api/saman/cases/${encodeURIComponent(caseId)}/counter-notice/resolve`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },

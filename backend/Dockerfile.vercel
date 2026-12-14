@@ -1,0 +1,49 @@
+# SOVEREIGN-ID FastAPI Backend Container for Vercel Services (Fluid Compute OCI Image)
+# Stateless container: all persistent state uses Vercel Marketplace PostgreSQL via DATABASE_URL.
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    TORCH_HOME=/opt/torch_cache \
+    NUMBA_CACHE_DIR=/tmp/numba_cache \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    PORT=80
+
+# Minimal system libraries for OpenSSL sandbox PKI generation & OpenCV headless / PyTorch CPU
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openssl \
+    ca-certificates \
+    libglib2.0-0 \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Keep /workspace/backend layout so BACKEND_DIR=/workspace/backend and REPO_ROOT=/workspace
+WORKDIR /workspace/backend
+
+# Layer 1: CPU-only PyTorch & Torchvision (avoids 2.5+ GB CUDA packages)
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+    torch torchvision
+
+# Layer 2: Remaining backend dependencies (with CPU wheel index as extra fallback)
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
+    -r requirements.txt
+
+# Layer 3: Application source
+COPY app ./app
+COPY bootstrap_sandbox.py ./
+
+# Layer 4: Build-time sandbox PKI generation (certs/*.key never stored in Git),
+# TrustMark Q & FaceNet VGGFace2 weight pre-caching, and 4 official test samples + seed metadata.
+RUN mkdir -p /opt/torch_cache /tmp/numba_cache \
+    && python bootstrap_sandbox.py \
+    && chmod -R a+rX /opt/torch_cache /workspace/certs /workspace/samples \
+    && chmod -R a+rwX /tmp/numba_cache
+
+EXPOSE 80
+
+# Vercel Container Images serve HTTP on port 80 (or $PORT if overridden)
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-80} --workers 1"]

@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db.database import get_db
+from app.db.database import get_db, is_valid_uuid
 from app.db.models import MediaAudit, TakedownCase
 from app.modules.saman_engine import run_parallel_dual_audit
 from app.schemas.contracts import (
@@ -130,6 +130,8 @@ def list_pse_audits(db: Session = Depends(get_db)) -> list[MediaAuditResponse]:
 @router.get("/api/pse/audits/{audit_id}", response_model=MediaAuditResponse)
 def get_pse_audit(audit_id: str, db: Session = Depends(get_db)) -> MediaAuditResponse:
     """Fetch a single MediaAudit record with full Path 1 & Path 2 provenance details."""
+    if not is_valid_uuid(audit_id):
+        raise HTTPException(status_code=404, detail=f"Audit tidak ditemukan: {audit_id}")
     row = db.execute(select(MediaAudit).where(MediaAudit.audit_id == audit_id)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail=f"Audit tidak ditemukan: {audit_id}")
@@ -143,7 +145,7 @@ def get_pse_audit(audit_id: str, db: Session = Depends(get_db)) -> MediaAuditRes
 def list_samples() -> list[SampleInfo]:
     """List the 4 mandatory test scenario files in `samples/` for quick testing on `/feed`."""
     settings = get_settings()
-    samples_dir = Path(settings.samples_dir)
+    samples_dir = settings.resolve_path(settings.samples_dir)
     out: list[SampleInfo] = []
     for fname, title, desc, expected in SAMPLE_CATALOG:
         fpath = samples_dir / fname
@@ -168,7 +170,7 @@ def get_sample_file(filename: str) -> FileResponse:
     if filename not in allowed:
         raise HTTPException(status_code=404, detail="Sampel tidak terdaftar.")
     settings = get_settings()
-    fpath = Path(settings.samples_dir) / filename
+    fpath = settings.resolve_path(settings.samples_dir) / filename
     if not fpath.is_file():
         raise HTTPException(status_code=404, detail="Berkas sampel belum dibuat. Jalankan scripts/generate_samples.py.")
     return FileResponse(path=str(fpath), media_type="image/jpeg", filename=filename)

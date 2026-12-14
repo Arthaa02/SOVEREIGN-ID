@@ -22,7 +22,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.db.database import SessionLocal
+from app.db.database import SessionLocal, is_valid_uuid
 from app.db.models import BlockedHash, MediaAudit, TakedownCase
 from app.modules.c2pa_service import compute_hashes, verify_manifest_or_recover
 from app.modules.forensics import analyze_signal_forensics
@@ -295,6 +295,8 @@ def execute_case_takedown(db: Session, case_row: TakedownCase) -> TakedownCase:
 
 def execute_takedown(case_id: str, db: Session | None = None) -> TakedownCase:
     """Execute rapid takedown by `case_id` after verifying `mk311_notice_json` (Rule 5) and blocking hashes."""
+    if not is_valid_uuid(case_id):
+        raise LookupError(f"Kasus SAMAN tidak ditemukan: {case_id}")
     if db is not None:
         case_row = db.execute(select(TakedownCase).where(TakedownCase.case_id == case_id)).scalar_one_or_none()
         if case_row is None:
@@ -314,6 +316,8 @@ def submit_counter_notice(
     db: Session | None = None,
 ) -> TakedownCase:
     """Record an uploader counter-notice by `case_id` with mandatory 1 x 24 hour review deadline (Rule 5)."""
+    if not is_valid_uuid(case_id):
+        raise LookupError(f"Kasus SAMAN tidak ditemukan: {case_id}")
     def _apply(session: Session) -> TakedownCase:
         case_row = session.execute(select(TakedownCase).where(TakedownCase.case_id == case_id)).scalar_one_or_none()
         if case_row is None:

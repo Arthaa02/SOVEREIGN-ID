@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.db.database import is_valid_uuid
 from app.db.models import ConsentToken, SoftBindingRegistry, VaultIdentity
 from app.modules.vault_zkp import verify_schnorr_zkp
 from app.modules.watermark import compute_media_hashes, get_watermark_adapter
@@ -227,6 +228,8 @@ def _validate_and_consume_consent_token(
     db: Session,
 ) -> tuple[dict[str, Any], str]:
     """Validate a one-time ZKP consent token in `consent_tokens`, verify Schnorr ZKP, and mark as used."""
+    if not is_valid_uuid(consent_token_id):
+        raise ValueError(f"Consent token tidak valid atau tidak ditemukan: {consent_token_id}")
     tok_row = db.execute(
         select(ConsentToken).where(ConsentToken.token_id == consent_token_id)
     ).scalar_one_or_none()
@@ -599,6 +602,8 @@ def _verify_cawg_assertion_against_db(
     if ident is None or ident.revoked:
         return False, subject_did, token_id
 
+    if not is_valid_uuid(token_id):
+        return False, subject_did, token_id
     tok_row = db.execute(select(ConsentToken).where(ConsentToken.token_id == token_id)).scalar_one_or_none()
     if tok_row is None or tok_row.subject_did != subject_did:
         return False, subject_did, token_id

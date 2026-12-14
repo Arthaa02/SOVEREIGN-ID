@@ -1,7 +1,10 @@
 # Environment & Secrets
 .env
+.env.local
+.env.*.local
 backend/.env
 frontend/.env.local
+.vercel
 
 # Private Keys & OpenSSL Serials (generated locally via scripts/generate_certs.*)
 certs/*.key

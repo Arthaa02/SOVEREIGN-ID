@@ -188,16 +188,17 @@ def _compute_dct_block_anomaly(gray: np.ndarray) -> tuple[float, list[str]]:
     col_inner = np.mean(np.abs(crop[:, 3:-5:8] - crop[:, 4:-4:8])) + 1e-5
     blocking_index = float(0.5 * ((row_bound / row_inner) + (col_bound / col_inner)))
 
-    # Abnormal AC ratio: either ultra-low (<0.12 -> VAE oversmoothing) or ultra-high (>0.85 -> synthetic noise)
-    ac_low_anom = _clamp01((0.18 - ac_ratio) / 0.14)
-    ac_high_anom = _clamp01((ac_ratio - 0.78) / 0.35)
-    block_anom = _clamp01((blocking_index - 1.18) / 0.65)
+    # Abnormal AC ratio: calibrated so routine messaging JPEG recompression (WhatsApp/Telegram Q=65-75,
+    # which typically yields ac_ratio ~0.05..0.12 and blocking_index ~1.4..1.9) does not false-trigger.
+    ac_low_anom = _clamp01((0.055 - ac_ratio) / 0.045)
+    ac_high_anom = _clamp01((ac_ratio - 0.80) / 0.35)
+    block_anom = _clamp01((blocking_index - 1.75) / 1.15)
 
-    dct_anomaly = _clamp01(0.50 * max(ac_low_anom, ac_high_anom) + 0.50 * block_anom)
-    if block_anom > 0.4:
-        notes.append(f"Artefak batas blok 8x8 DCT meningkat (blocking_index={blocking_index:.2f}).")
-    if ac_low_anom > 0.45:
-        notes.append(f"Koefisien AC frekuensi tinggi DCT melemah signifikan (ac_ratio={ac_ratio:.3f}).")
+    dct_anomaly = _clamp01(0.45 * max(ac_low_anom, ac_high_anom) + 0.55 * block_anom)
+    if block_anom > 0.45:
+        notes.append(f"Artefak batas blok 8x8 DCT ekstrem (blocking_index={blocking_index:.2f}).")
+    if ac_low_anom > 0.50:
+        notes.append(f"Koefisien AC frekuensi tinggi DCT melemah ekstrem (ac_ratio={ac_ratio:.3f}).")
     return dct_anomaly, notes
 
 
@@ -322,26 +323,32 @@ def analyze_signal_forensics(image_bytes: bytes) -> Path2ForensicsEvidence:
     noise_anom, neural_score, srm_notes = _compute_noise_and_srm_metrics(rgb)
     ela_anom, ela_notes = _compute_ela_anomaly(pil_img)
 
-    # Weighted aggregation + strong-signal boost (so clear regeneration / periodic spectral attacks cross 0.75)
+    # Weighted aggregation: JPEG compression cues (DCT/ELA) are supporting evidence only,
+    # because messaging apps (WhatsApp, Telegram, Instagram) aggressively recompress genuine photos.
+    # Only non-compression synthetic cues (FFT spectral anomalies, spatial noise mismatch,
+    # PyTorch SRM Bayer decorrelation) may elevate a score into the high-confidence RED zone (>= 0.75).
     weighted = (
-        0.34 * fft_anom
-        + 0.18 * dct_anom
-        + 0.22 * noise_anom
-        + 0.18 * neural_score
+        0.36 * fft_anom
+        + 0.10 * dct_anom
+        + 0.24 * noise_anom
+        + 0.22 * neural_score
         + 0.08 * ela_anom
     )
-    scores = [fft_anom, dct_anom, noise_anom, neural_score, ela_anom]
-    top_two_avg = float(np.mean(sorted(scores, reverse=True)[:2]))
-    max_cue = max(scores)
-    # Blend weighted consensus with top-two strongest cues, preserving strong single-domain physical impossibility
-    base_score = _clamp01(0.55 * weighted + 0.45 * top_two_avg)
-    if max_cue >= 0.78:
-        forensic_fake_score = _clamp01(max(base_score, 0.90 * max_cue))
+    synthetic_cues = [fft_anom, noise_anom, neural_score]
+    top_two_synth = float(np.mean(sorted(synthetic_cues, reverse=True)[:2]))
+    # Only hard spectral periodicity (FFT) or severe Bayer RGB decorrelation (SRM)
+    # may solo-override into RED; optical bokeh / smartphone denoise (`noise_anom`)
+    # and JPEG recompression (`dct_anom` / `ela_anom`) require multi-cue corroboration.
+    hard_synth_cue = max(fft_anom, neural_score)
+
+    base_score = _clamp01(0.60 * weighted + 0.40 * top_two_synth)
+    if hard_synth_cue >= 0.82:
+        forensic_fake_score = _clamp01(max(base_score, 0.90 * hard_synth_cue))
     else:
         forensic_fake_score = base_score
 
     regeneration_attack_suspected = bool(
-        (fft_anom >= 0.65 and dct_anom >= 0.55)
+        (fft_anom >= 0.65 and (noise_anom >= 0.45 or neural_score >= 0.45 or dct_anom >= 0.55))
         or (neural_score >= 0.75 and noise_anom >= 0.60)
         or forensic_fake_score >= 0.75
     )

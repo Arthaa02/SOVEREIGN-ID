@@ -393,6 +393,36 @@ def test_path2_regeneration_attack_triggers_red_without_c2pa(test_client) -> Non
     assert data["path2_forensics_json"]["forensic_fake_score"] >= 0.75
 
 
+def test_whatsapp_style_jpeg_recompression_stays_yellow_not_false_red(test_client) -> None:
+    """Real smartphone photo aggressively recompressed via messaging apps (e.g. WhatsApp Q=65 + double JPEG)
+    must NOT false-trigger RED solely from 8x8 DCT compression blocking; it must remain YELLOW (Zero-Trust).
+    """
+    client, _ = test_client
+    raw = _make_natural_image(707)
+    # Simulate smartphone capture -> WhatsApp resize & aggressive JPEG Q=65 -> re-save Q=68
+    img = Image.open(io.BytesIO(raw)).convert("RGB").resize((480, 480), Image.Resampling.LANCZOS)
+    b1 = io.BytesIO()
+    img.save(b1, format="JPEG", quality=65, subsampling=2)
+    b2 = io.BytesIO()
+    Image.open(io.BytesIO(b1.getvalue())).convert("RGB").save(b2, format="JPEG", quality=68, subsampling=2)
+    wa_bytes = b2.getvalue()
+
+    f_ev = analyze_signal_forensics(wa_bytes)
+    assert f_ev.forensic_fake_score < 0.50, (
+        f"Messaging JPEG compression false-triggered high score: {f_ev.forensic_fake_score} "
+        f"(fft={f_ev.fft_high_freq_anomaly}, dct={f_ev.dct_block_anomaly}, noise={f_ev.noise_residual_anomaly})"
+    )
+
+    resp = client.post(
+        "/api/pse/upload",
+        data={"uploader_handle": "@selfie_wa"},
+        files={"file": ("IMG_001.jpg", wa_bytes, "image/jpeg")},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status_color"] == "YELLOW"
+    assert resp.json()["quarantined"] is False
+
+
 def test_victim_zkp_report_on_yellow_media(test_client) -> None:
     """Citizen enrolls in Vault, generates Schnorr ZKP token, and files a verified VICTIM_ZKP report on YELLOW media."""
     client, _ = test_client

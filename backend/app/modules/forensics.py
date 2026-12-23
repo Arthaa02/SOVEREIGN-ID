@@ -124,7 +124,9 @@ def _get_swinv2_session() -> Any:
             opts.intra_op_num_threads = max(1, int(os.getenv("ORT_INTRA_OP_THREADS", "2")))
             opts.inter_op_num_threads = 1
             opts.enable_cpu_mem_arena = False
-            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opts.enable_mem_pattern = False
+            # Keep UINT8 weights compact in RAM (avoids +866 MB constant-folding PeakRSS spike on 2 GB containers)
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
             _ORT_SESSION = ort.InferenceSession(
                 str(model_path),
                 sess_options=opts,
@@ -161,35 +163,38 @@ def _compute_swinv2_ai_probability(pil_image: Image.Image) -> tuple[float | None
     norm_jpg = Image.open(buf).convert("RGB")
 
     im_full = norm_jpg.resize((256, 256), Image.Resampling.BICUBIC)
-    views = [((np.asarray(im_full, dtype=np.float32) / 255.0).transpose(2, 0, 1) - _IMAGENET_MEAN) / _IMAGENET_STD]
+    view_full = (
+        ((np.asarray(im_full, dtype=np.float32) / 255.0).transpose(2, 0, 1) - _IMAGENET_MEAN) / _IMAGENET_STD
+    )[None, :, :, :]
+
+    input_name = session.get_inputs()[0].name
+    logits_full = np.asarray(session.run(None, {input_name: view_full})[0][0], dtype=np.float64)
+
+    def _probs_from_logits(vec: np.ndarray) -> tuple[float, float]:
+        r_exp = np.exp(vec - np.max(vec))
+        raw_p = float((r_exp / np.sum(r_exp))[0])
+        c_vec = vec / SWINV2_LOGIT_TEMPERATURE
+        c_exp = np.exp(c_vec - np.max(c_vec))
+        cal_p = float((c_exp / np.sum(c_exp))[0])
+        return cal_p, raw_p
+
+    cal_full, raw_full = _probs_from_logits(logits_full)
 
     w, h = norm_jpg.size
-    if w >= 384 and h >= 384:
+    if w >= 384 and h >= 384 and raw_full < 0.990:
         cw, ch = int(w * 0.60), int(h * 0.60)
         cx, cy = (w - cw) // 2, (h - ch) // 2
         im_crop = norm_jpg.crop((cx, cy, cx + cw, cy + ch)).resize((256, 256), Image.Resampling.BICUBIC)
-        views.append(
+        view_crop = (
             ((np.asarray(im_crop, dtype=np.float32) / 255.0).transpose(2, 0, 1) - _IMAGENET_MEAN) / _IMAGENET_STD
-        )
-
-    batch = np.stack(views, axis=0)
-    input_name = session.get_inputs()[0].name
-    logits = np.asarray(session.run(None, {input_name: batch})[0], dtype=np.float64)
-
-    # Uncalibrated raw softmax probability (class 0 = 'artificial', class 1 = 'real')
-    raw_exp = np.exp(logits - np.max(logits, axis=1, keepdims=True))
-    raw_probs = raw_exp / np.sum(raw_exp, axis=1, keepdims=True)
-    raw_full = float(raw_probs[0, 0])
-    raw_crop = float(raw_probs[1, 0]) if len(views) > 1 else raw_full
-    raw_combined = 0.85 * max(raw_full, raw_crop) + 0.15 * min(raw_full, raw_crop)
-
-    # Temperature-calibrated probability (T = 2.15)
-    cal_logits = logits / SWINV2_LOGIT_TEMPERATURE
-    cal_exp = np.exp(cal_logits - np.max(cal_logits, axis=1, keepdims=True))
-    cal_probs = cal_exp / np.sum(cal_exp, axis=1, keepdims=True)
-    cal_full = float(cal_probs[0, 0])
-    cal_crop = float(cal_probs[1, 0]) if len(views) > 1 else cal_full
-    cal_combined = 0.85 * max(cal_full, cal_crop) + 0.15 * min(cal_full, cal_crop)
+        )[None, :, :, :]
+        logits_crop = np.asarray(session.run(None, {input_name: view_crop})[0][0], dtype=np.float64)
+        cal_crop, raw_crop = _probs_from_logits(logits_crop)
+        raw_combined = 0.85 * max(raw_full, raw_crop) + 0.15 * min(raw_full, raw_crop)
+        cal_combined = 0.85 * max(cal_full, cal_crop) + 0.15 * min(cal_full, cal_crop)
+    else:
+        raw_combined = raw_full
+        cal_combined = cal_full
 
     return _clamp01(cal_combined), _clamp01(raw_combined)
 

@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.config import get_settings
 from app.db.database import SessionLocal
@@ -61,10 +62,14 @@ def seed_soft_binding_registry() -> int:
                     manifest_json=dict(item.get("manifest_json") or {}),
                 )
             )
-            inserted += 1
+            try:
+                db.commit()
+                inserted += 1
+            except IntegrityError:
+                # Concurrent container cold-start already inserted this manifest_id
+                db.rollback()
 
         if inserted:
-            db.commit()
             logger.info("Seeded %d sample record(s) into soft_binding_registry.", inserted)
 
     return inserted

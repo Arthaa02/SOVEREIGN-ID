@@ -94,6 +94,11 @@ export function Navbar() {
             {health?.sandbox_badges.tsa_mode ?? "LOCAL_TSA_SIMULATION"}
           </span>
           <span
+            title={
+              offline
+                ? "Tidak dapat menjangkau endpoint /api/health"
+                : `API Aktif · Database: ${health?.database_backend ?? "terhubung"}`
+            }
             className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold ${
               offline
                 ? "border-red-200 bg-red-50 text-red-700"

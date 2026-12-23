@@ -220,7 +220,12 @@ def resolve_case_counter_notice(
     if case_row is None:
         raise HTTPException(status_code=404, detail=f"Kasus SAMAN tidak ditemukan: {case_id}")
 
-    updated = resolve_counter_notice(db=db, case_row=case_row, decision=payload.decision)
+    updated = resolve_counter_notice(
+        db=db,
+        case_row=case_row,
+        decision=payload.decision,
+        reviewer_note=payload.reviewer_note,
+    )
     return _serialize_case(updated, db)
 
 

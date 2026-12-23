@@ -67,7 +67,7 @@ def create_app() -> FastAPI:
                 "tsa_mode": settings.tsa_mode,
             },
             "modalities": {
-                "phase1_active": ["image/jpeg", "image/png"],
+                "phase1_active": ["image/jpeg", "image/png", "image/webp"],
                 "phase2_adapters_ready": ["audio (AudioSealAdapter)", "video (VideoSealAdapter)"],
             },
             "strict_status_enum": ["GREEN", "YELLOW", "RED"],

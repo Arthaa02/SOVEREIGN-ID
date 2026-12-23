@@ -349,9 +349,16 @@ def submit_counter_notice(
         return _apply(owned_db)
 
 
-def resolve_counter_notice(db: Session, case_row: TakedownCase, decision: str) -> TakedownCase:
+def resolve_counter_notice(
+    db: Session,
+    case_row: TakedownCase,
+    decision: str,
+    reviewer_note: str | None = None,
+) -> TakedownCase:
     """Resolve an active counter-notice within the 24-hour constitutional window."""
     audit = db.execute(select(MediaAudit).where(MediaAudit.audit_id == case_row.audit_id)).scalar_one()
+    now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    note_clean = (reviewer_note or "").strip()
     if decision == "RESTORE":
         case_row.takedown_status = TakedownStatus.RESTORED.value
         audit.quarantined = False
@@ -370,6 +377,14 @@ def resolve_counter_notice(db: Session, case_row: TakedownCase, decision: str) -
                     source_case_id=case_row.case_id,
                 )
             )
+
+    if note_clean:
+        adjudication_line = f"[Putusan Auditor SAMAN 2.0 ({decision}) @ {now_iso}: {note_clean}]"
+        existing_reason = (case_row.counter_notice_reason or "").strip()
+        case_row.counter_notice_reason = (
+            f"{existing_reason}\n{adjudication_line}" if existing_reason else adjudication_line
+        )
+
     db.commit()
     db.refresh(case_row)
     return case_row

@@ -205,6 +205,7 @@ export default function FeedPage() {
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [lastSignedFile, setLastSignedFile] = useState<File | null>(null);
   const [uploaderHandle, setUploaderHandle] = useState("@warga_demo");
+  const [consentTokenId, setConsentTokenId] = useState("");
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -315,13 +316,18 @@ export default function FeedPage() {
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      const src = uploadFile ?? (await fetchSampleAsFile("02_legacy_unverified.jpg"));
-      const signed = await signOrganicViaProvider(src);
+      const rawSrc = uploadFile ?? (await fetchSampleAsFile("02_legacy_unverified.jpg"));
+      const src = await normalizeLargeUploadForVercel(rawSrc);
+      const tokenClean = consentTokenId.trim() || undefined;
+      const signed = await signOrganicViaProvider(src, tokenClean);
       setLastSignedFile(signed.file);
+      if (tokenClean) setConsentTokenId("");
       const res = await submitFile(signed.file, "@simulasi_kamera_organik");
       setSelectedAudit(res);
       setInfoMsg(
-        `Generate Organic selesai (Manifest ${signed.manifestId.slice(0, 26)}...) → status ${res.status_color}.`
+        `Generate Organic selesai (Manifest ${signed.manifestId.slice(0, 26)}...${
+          tokenClean ? ", cawg.identity ZKP terpasang" : ""
+        }) → status ${res.status_color}.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Simulasi Generate Organic gagal.");
@@ -331,17 +337,27 @@ export default function FeedPage() {
   }
 
   async function handleSimulateAiDeepfake() {
-    setBusyLabel("Simulasi Penyedia AI: menyematkan C2PA + TrustMark tanpa ZKP + Audit PSE...");
+    const tokenClean = consentTokenId.trim() || undefined;
+    setBusyLabel(
+      tokenClean
+        ? "Simulasi Penyedia AI: memvalidasi ZKP Consent Gate + menyematkan C2PA & TrustMark..."
+        : "Simulasi Penyedia AI: menyematkan C2PA + TrustMark tanpa ZKP + Audit PSE..."
+    );
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      const src = uploadFile ?? (await fetchSampleAsFile("02_legacy_unverified.jpg"));
-      const signed = await signAiViaProvider(src, undefined, true);
+      const rawSrc = uploadFile ?? (await fetchSampleAsFile("02_legacy_unverified.jpg"));
+      const src = await normalizeLargeUploadForVercel(rawSrc);
+      const signed = await signAiViaProvider(src, tokenClean, true);
       setLastSignedFile(signed.file);
-      const res = await submitFile(signed.file, "@simulasi_ai_tanpa_izin");
+      if (tokenClean) setConsentTokenId("");
+      const res = await submitFile(
+        signed.file,
+        signed.cawgValid ? "@simulasi_ai_berizin_zkp" : "@simulasi_ai_tanpa_izin"
+      );
       setSelectedAudit(res);
       setInfoMsg(
-        `Generate AI Deepfake selesai (${signed.watermarkAlg} terdaftar di registri) → status ${res.status_color}. Klik "Strip Metadata (Q=75)" untuk menguji pemulihan Soft-Binding!`
+        `Generate AI ${signed.cawgValid ? "Berizin ZKP (cawg.identity VALID)" : "Tanpa Izin"} selesai (${signed.watermarkAlg} terdaftar di registri) → status ${res.status_color}. Klik "Strip Metadata (Q=75)" untuk menguji pemulihan Soft-Binding!`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Simulasi Generate AI Deepfake gagal.");
@@ -397,8 +413,9 @@ export default function FeedPage() {
             Feed Media Sosial PSE &amp; Lencana 3 Warna
           </h1>
           <p className="text-xs text-slate-600">
-            Setiap unggahan diaudit paralel oleh Jalur 1 (C2PA JUMBF + Soft-Binding TrustMark) dan
-            Jalur 2 (Forensik Sinyal). Klik lencana warna untuk membuka Content Credentials.
+            Setiap unggahan diaudit paralel oleh Jalur 1 (C2PA JUMBF + Soft-Binding TrustMark +
+            Metadata AI) dan Jalur 2 (Neural SwinV2 ONNX + Forensik Sinyal). Klik lencana warna
+            untuk membuka Content Credentials.
           </p>
         </div>
         <button
@@ -499,7 +516,7 @@ export default function FeedPage() {
             </div>
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                Berkas Citra (JPEG/PNG)
+                Berkas Citra (JPEG/PNG/WebP)
               </label>
               <input
                 ref={fileInputRef}
@@ -519,10 +536,27 @@ export default function FeedPage() {
           </form>
 
           {/* Direct Simulation Buttons: Generate Organic / Generate AI Deepfake / Strip Metadata */}
-          <div className="space-y-2 border-t border-slate-200 pt-3.5">
-            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              Simulasi Cepat Pipeline Hulu &amp; Serangan Metadata
-            </p>
+          <div className="space-y-2.5 border-t border-slate-200 pt-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Simulasi Cepat Pipeline Hulu &amp; Serangan Metadata
+              </p>
+              <Link
+                href="/vault"
+                className="font-mono text-[10px] font-semibold text-emerald-700 hover:underline"
+              >
+                Ambil Token ZKP →
+              </Link>
+            </div>
+            <div>
+              <input
+                type="text"
+                value={consentTokenId}
+                onChange={(e) => setConsentTokenId(e.target.value)}
+                placeholder="Opsional: tempel One-Time ZKP Token ID dari /vault untuk Consent Gate"
+                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
+              />
+            </div>
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"

@@ -41,7 +41,7 @@ const PILLARS = [
     title: "Dashboard Audit SAMAN 2.0",
     subtitle: "Bukti Ganda Paralel · Putusan MK 311/PUU-XXIV/2026 · SLA 4 Jam",
     description:
-      "Panel berdampingan Jalur 1 (C2PA/TrustMark) vs Jalur 2 (Forensik Sinyal + latensi ms), pratinjau Berita Acara MK 311, eksekusi Rapid-Takedown & blokir hash, serta tab Counter-Notice 1 × 24 jam.",
+      "Panel berdampingan Jalur 1 (C2PA/TrustMark/Metadata AI) vs Jalur 2 (Neural SwinV2 ONNX + Forensik Sinyal + latensi ms), pratinjau Berita Acara MK 311, eksekusi Rapid-Takedown & blokir hash, serta tab Counter-Notice 1 × 24 jam.",
     icon: Gavel,
     accent: "border-red-200 hover:border-red-400",
     iconBg: "bg-red-50 text-red-700 border-red-200",

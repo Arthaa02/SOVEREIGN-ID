@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db.database import get_db, is_valid_uuid
 from app.db.models import MediaAudit, TakedownCase
-from app.modules.saman_engine import run_parallel_dual_audit
+from app.modules.saman_engine import evaluate_three_color_matrix, run_parallel_dual_audit
 from app.schemas.contracts import (
     AuditStatusColor,
     MediaAuditResponse,
@@ -65,6 +65,11 @@ def _serialize_audit(
     rationale: str = "",
 ) -> MediaAuditResponse:
     settings = get_settings()
+    path1 = Path1C2paEvidence.model_validate(row.path1_c2pa_json)
+    path2 = Path2ForensicsEvidence.model_validate(row.path2_forensics_json)
+    resolved_rationale = rationale.strip()
+    if not resolved_rationale:
+        _, resolved_rationale = evaluate_three_color_matrix(path1, path2)
     return MediaAuditResponse(
         audit_id=row.audit_id,
         filename=row.filename,
@@ -73,13 +78,13 @@ def _serialize_audit(
         perceptual_hash=row.perceptual_hash,
         status_color=AuditStatusColor(row.status_color),
         status_label=row.status_label,
-        path1_c2pa_json=Path1C2paEvidence.model_validate(row.path1_c2pa_json),
-        path2_forensics_json=Path2ForensicsEvidence.model_validate(row.path2_forensics_json),
+        path1_c2pa_json=path1,
+        path2_forensics_json=path2,
         audit_latency_ms=row.audit_latency_ms,
         quarantined=row.quarantined,
         created_at=row.created_at,
         auto_takedown_case_id=auto_case_id,
-        decision_rationale=rationale,
+        decision_rationale=resolved_rationale,
         sandbox_badges=SandboxBadges(psre_mode=settings.psre_mode, tsa_mode=settings.tsa_mode),
     )
 

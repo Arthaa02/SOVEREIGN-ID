@@ -364,7 +364,7 @@ def test_constitutional_mk311_guard_takedown_dedup_and_counter_notice(test_clien
         updated_cn = submit_counter_notice(case_id=case_id, reason="Klarifikasi tambahan pengunggah.", db=db)
         assert updated_cn.takedown_status == "COUNTER_NOTICED"
 
-    # 5. Resolve counter-notice via RESTORE
+    # 5. Resolve counter-notice via RESTORE and verify reviewer_note is recorded
     res_resp = client.post(
         f"/api/saman/cases/{case_id}/counter-notice/resolve",
         json={"decision": "RESTORE", "reviewer_note": "Bukti pembanding valid."},
@@ -372,6 +372,17 @@ def test_constitutional_mk311_guard_takedown_dedup_and_counter_notice(test_clien
     assert res_resp.status_code == 200
     assert res_resp.json()["takedown_status"] == "RESTORED"
     assert res_resp.json()["hash_blocked"] is False
+    assert "Bukti pembanding valid." in (res_resp.json()["counter_notice_reason"] or "")
+
+    # 6. Reloading audits via GET /api/pse/audits and GET /api/pse/audits/{id} preserves decision_rationale
+    list_r = client.get("/api/pse/audits")
+    assert list_r.status_code == 200
+    matching_item = next(a for a in list_r.json() if a["audit_id"] == audit["audit_id"])
+    assert matching_item["decision_rationale"]
+    assert matching_item["quarantined"] is False
+    detail_r = client.get(f"/api/pse/audits/{audit['audit_id']}")
+    assert detail_r.status_code == 200
+    assert detail_r.json()["decision_rationale"]
 
 
 def test_path2_regeneration_attack_triggers_red_without_c2pa(test_client) -> None:
@@ -519,3 +530,50 @@ def test_victim_zkp_report_on_yellow_media(test_client) -> None:
     assert rep_case["reporter_type"] == "VICTIM_ZKP"
     assert rep_case["sla_hours"] == 4
     assert rep_case["takedown_status"] == "NOTIFIED"
+
+
+def test_full_three_pillar_consent_gate_ai_e2e(test_client) -> None:
+    """Full loop across Pillars 1 -> 2 -> 3:
+    Enroll in Vault -> issue One-Time ZKP token -> sign AI with Consent Gate -> PSE upload classifies YELLOW (not RED)
+    with valid cawg.identity v1.3, and revoking the DID later causes re-verification to fail.
+    """
+    client, _ = test_client
+    portrait = _make_natural_image(909)
+
+    en_r = client.post(
+        "/api/vault/enroll",
+        data={"display_alias": "Kreator-Resmi"},
+        files={"file": ("enroll.jpg", portrait, "image/jpeg")},
+    )
+    assert en_r.status_code == 201
+    did = en_r.json()["did"]
+
+    tok_r = client.post(
+        "/api/vault/consent-token",
+        data={"did": did, "scope": "portrait_edit"},
+        files={"file": ("verify.jpg", portrait, "image/jpeg")},
+    )
+    assert tok_r.status_code == 201
+    token_id = tok_r.json()["token_id"]
+
+    sign_r = client.post(
+        "/api/provider/sign-ai",
+        data={"consent_token_id": token_id, "embed_watermark": "true"},
+        files={"file": ("edit.jpg", portrait, "image/jpeg")},
+    )
+    assert sign_r.status_code == 200, sign_r.text
+    assert sign_r.headers["X-Sovereign-CAWG-Valid"] == "true"
+
+    up_r = client.post(
+        "/api/pse/upload",
+        data={"uploader_handle": "@kreator_berizin"},
+        files={"file": ("authorized_ai.jpg", sign_r.content, "image/jpeg")},
+    )
+    assert up_r.status_code == 200, up_r.text
+    audit = up_r.json()
+    assert audit["status_color"] == "YELLOW"
+    assert audit["quarantined"] is False
+    assert audit["path1_c2pa_json"]["trained_algorithmic_media"] is True
+    assert audit["path1_c2pa_json"]["cawg_identity_valid"] is True
+    assert audit["path1_c2pa_json"]["cawg_subject_did"] == did
+    assert audit["decision_rationale"]

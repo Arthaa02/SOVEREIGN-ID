@@ -8,8 +8,6 @@ Endpoints:
 """
 from __future__ import annotations
 
-import asyncio
-
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -28,30 +26,29 @@ router = APIRouter(tags=["C2PA Provider & Soft-Binding Registry"])
 
 
 @router.post("/api/provider/sign-organic")
-async def provider_sign_organic(
+def provider_sign_organic(
     file: UploadFile = File(...),
     consent_token_id: str | None = Form(default=None),
     db: Session = Depends(get_db),
 ) -> Response:
     """Simulate a trusted organic capture device signing an authentic photo with C2PA JUMBF (ES256)
     and optional `cawg.identity` v1.3 biometric consent assertion.
+
+    Sync route runs in FastAPI's AnyIO worker threadpool so CPU-bound C2PA signing never blocks the event loop.
     """
-    image_bytes = await file.read()
+    image_bytes = file.file.read()
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Berkas gambar kosong.")
 
     filename = file.filename or "organic_signed.jpg"
     token_clean = consent_token_id.strip() if consent_token_id and consent_token_id.strip() else None
     try:
-        if token_clean:
-            signed_bytes, meta = sign_organic(
-                image_bytes=image_bytes,
-                filename=filename,
-                db=db,
-                consent_token_id=token_clean,
-            )
-        else:
-            signed_bytes, meta = await asyncio.to_thread(sign_organic, image_bytes, filename)
+        signed_bytes, meta = sign_organic(
+            image_bytes=image_bytes,
+            filename=filename,
+            db=db if token_clean else None,
+            consent_token_id=token_clean,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except Exception as exc:
@@ -72,14 +69,17 @@ async def provider_sign_organic(
 
 
 @router.post("/api/provider/sign-ai")
-async def provider_sign_ai(
+def provider_sign_ai(
     file: UploadFile = File(...),
     consent_token_id: str | None = Form(default=None),
     embed_watermark: bool = Form(default=True),
     db: Session = Depends(get_db),
 ) -> Response:
-    """Simulate a generative AI provider enforcing Mandatory Dual-Binding (C2PA + TrustMark) & Consent Gate."""
-    image_bytes = await file.read()
+    """Simulate a generative AI provider enforcing Mandatory Dual-Binding (C2PA + TrustMark) & Consent Gate.
+
+    Sync route runs in FastAPI's AnyIO worker threadpool so neural TrustMark + C2PA work never blocks the event loop.
+    """
+    image_bytes = file.file.read()
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Berkas gambar kosong.")
 
@@ -87,7 +87,6 @@ async def provider_sign_ai(
     token_clean = consent_token_id.strip() if consent_token_id and consent_token_id.strip() else None
 
     try:
-        # Note: DB session runs in same thread; TrustMark+C2PA executes cleanly
         signed_bytes, meta = sign_ai_dual_binding(
             image_bytes=image_bytes,
             filename=filename,

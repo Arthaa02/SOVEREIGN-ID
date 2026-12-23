@@ -1024,7 +1024,8 @@ def verify_manifest_or_recover(image_bytes: bytes, db: Session, filename: str = 
                 }
         else:
             notes.append("Sinyal watermark terdeteksi tetapi tidak terdaftar di Registri Soft-Binding Nasional.")
-    elif not evidence.jumbf_present:
+
+    if not evidence.jumbf_present and not evidence.soft_binding_recovered:
         ai_meta_found, ai_meta_source = _inspect_embedded_ai_metadata(image_bytes)
         if ai_meta_found:
             evidence.trained_algorithmic_media = True
@@ -1039,7 +1040,7 @@ def verify_manifest_or_recover(image_bytes: bytes, db: Session, filename: str = 
             notes.append(
                 f"Metadata internal berkas ({ai_meta_source}) mendeklarasikan konten hasil AI generatif tanpa izin ZKP."
             )
-        else:
+        elif not evidence.soft_binding_detected:
             notes.append("Tidak ditemukan manifes C2PA JUMBF maupun sinyal soft-binding TrustMark.")
 
     evidence.verification_notes = notes

@@ -107,42 +107,58 @@ export default function VaultPage() {
   const [, setTick] = useState(0);
 
   const selectedIdentity = identities.find((i) => i.did === selectedDid) ?? identities[0] ?? null;
+  const activeDid = selectedIdentity?.did ?? "";
 
   const refreshAll = useCallback(async () => {
     try {
       const [idList, auditList] = await Promise.all([listIdentities(), listPseAudits()]);
       setIdentities(idList);
       setAudits(auditList);
-      if (idList.length > 0 && !idList.some((x) => x.did === selectedDid)) {
-        setSelectedDid(idList[0]!.did);
-      }
+      setSelectedDid((prev) =>
+        prev && idList.some((x) => x.did === prev) ? prev : (idList[0]?.did ?? "")
+      );
       const reportable = auditList.filter((a) => a.status_color !== "GREEN");
-      if (reportable.length > 0 && !reportAuditId) {
-        setReportAuditId(reportable[0]!.audit_id);
-      }
+      setReportAuditId((prev) =>
+        prev && reportable.some((a) => a.audit_id === prev)
+          ? prev
+          : (reportable[0]?.audit_id ?? "")
+      );
     } catch (err) {
       setFeedback({ type: "err", text: err instanceof Error ? err.message : "Gagal memuat data." });
     }
-  }, [selectedDid, reportAuditId]);
+  }, []);
 
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
 
   useEffect(() => {
-    if (!selectedIdentity) {
+    if (!activeDid) {
       setTokens([]);
+      setReportTokenId("");
       return;
     }
-    listTokensForDid(selectedIdentity.did)
+    let cancelled = false;
+    listTokensForDid(activeDid)
       .then((list) => {
+        if (cancelled) return;
         setTokens(list);
-        if (list.length > 0 && !reportTokenId) {
-          setReportTokenId(list[0]!.token_id);
-        }
+        setReportTokenId((prev) =>
+          prev && list.some((t) => t.token_id === prev)
+            ? prev
+            : (list.find((t) => !t.used)?.token_id ?? list[0]?.token_id ?? "")
+        );
       })
-      .catch(() => setTokens([]));
-  }, [selectedIdentity, reportTokenId]);
+      .catch(() => {
+        if (!cancelled) {
+          setTokens([]);
+          setReportTokenId("");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDid]);
 
   useEffect(() => {
     const id = setInterval(() => setTick((t) => t + 1), 1000);
@@ -437,7 +453,7 @@ export default function VaultPage() {
                   </label>
                   <input
                     type="file"
-                    accept="image/jpeg,image/png"
+                    accept="image/jpeg,image/png,image/webp"
                     onChange={(e) => setVerifyFile(e.target.files?.[0] ?? null)}
                     className="block w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] text-slate-700 file:mr-2 file:rounded file:border-0 file:bg-slate-900 file:px-2.5 file:py-1 file:text-[11px] file:font-semibold file:text-white"
                   />
@@ -669,7 +685,7 @@ export default function VaultPage() {
                 </label>
                 <input
                   type="file"
-                  accept="image/jpeg,image/png"
+                  accept="image/jpeg,image/png,image/webp"
                   onChange={(e) => setEnrollFile(e.target.files?.[0] ?? null)}
                   className="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 file:mr-2.5 file:rounded-lg file:border-0 file:bg-emerald-600 file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-white"
                 />

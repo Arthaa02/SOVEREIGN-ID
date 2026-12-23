@@ -23,6 +23,7 @@ export interface HealthResponse {
   status: string;
   service: string;
   version: string;
+  database_backend?: string;
   sandbox_badges: SandboxBadges;
   modalities: {
     phase1_active: string[];

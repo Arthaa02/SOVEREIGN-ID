@@ -3,9 +3,11 @@
 Prototipe sistem perlindungan identitas biometrik dan verifikasi keaslian media berbasis tiga pilar kriptografi dan tata kelola konstitusional:
 
 1. **Pilar 1 — Sovereign Biometric Vault (ISO/IEC 24745:2022):** Ekstraksi *face embedding* 512-d (`facenet-pytorch`) 100% di RAM → *Fuzzy Extractor* kode koreksi kesalahan BCH (`galois.BCH(255, 21, t=55)` 4 blok, *cancelable BioHash*) → *Non-Interactive Schnorr Zero-Knowledge Proof* (NIST P-256) + W3C DID/VC 2.0. **Zero Raw Biometrics:** server tidak pernah menyimpan foto wajah, audio mentah, NIK, atau vektor *embedding* ke basis data, disk, maupun log.
-2. **Pilar 2 — Mandatory Dual-Binding Watermarking C2PA:** Penandatanganan kriptografis hulu *Hard Binding* C2PA JUMBF (`c2pa-python`, ES256, rantai X.509 lokal + `cawg.identity` v1.3) dipadukan dengan tanda air neural tak kasatmata *Soft Binding* (`trustmark` model `Q`, skema BCH 100-bit `BCH_SUPER`) serta Registri Resolusi *Soft-Binding* (`POST /api/matches/byContent`) yang memulihkan manifes meskipun metadata EXIF/JUMBF dihapus total dan dikompresi ulang JPEG Q=75. (Tahap 1 aktif penuh untuk citra JPEG/PNG; *adapter interface* Tahap 2 `AudioSealAdapter` & `VideoSealAdapter` tersedia di `watermark.py`.)
-3. **Pilar 3 — SAMAN 2.0 Constitutional Audit Engine:** Audit paralel *Dual Linked Evidence Paths* (`asyncio.gather` + `asyncio.to_thread`, mengacu NIST AI 100-4) yang menggabungkan Jalur 1 (Provenans C2PA / *Soft-Binding*) dan Jalur 2 (Forensik Sinyal independen: 2D FFT, blok 8×8 DCT, PyTorch SRM, noise residu, & ELA) untuk menetapkan klasifikasi ketat **3 warna (`GREEN`, `YELLOW`, `RED`)**, menerbitkan Berita Acara Alasan Hukum Tertulis (Putusan MK Nomor 311/PUU-XXIV/2026) secara simultan ke PSE dan pengunggah sebelum *takedown*, mengeksekusi *rapid-takedown* SLA 4 jam + deduplikasi hash (`SHA-256` & `pHash` Hamming `≤ 5`), serta menyediakan kanal *Counter-Notice* 1 × 24 jam.
+2. **Pilar 2 — Mandatory Dual-Binding Watermarking C2PA:** Penandatanganan kriptografis hulu *Hard Binding* C2PA JUMBF (`c2pa-python`, ES256, rantai X.509 lokal + `cawg.identity` v1.3, mendukung C2PA v1/v2 eksternal & metadata AI tertanam XMP/EXIF/PNG) dipadukan dengan tanda air neural tak kasatmata *Soft Binding* (`trustmark` model `Q`, skema BCH 100-bit `BCH_SUPER`) serta Registri Resolusi *Soft-Binding* (`POST /api/matches/byContent`) yang memulihkan manifes meskipun metadata EXIF/JUMBF dihapus total dan dikompresi ulang JPEG Q=75. (Tahap 1 aktif penuh untuk citra JPEG/PNG/WebP; *adapter interface* Tahap 2 `AudioSealAdapter` & `VideoSealAdapter` tersedia di `watermark.py`.)
+3. **Pilar 3 — SAMAN 2.0 Constitutional Audit Engine:** Audit paralel *Dual Linked Evidence Paths* (`asyncio.gather` + `asyncio.to_thread`, mengacu NIST AI 100-4) yang menggabungkan Jalur 1 (Provenans C2PA / *Soft-Binding* / Metadata AI internal) dan Jalur 2 (Forensik Neural & Sinyal independen: **SwinV2 ONNX terkalibrasi** dengan *JPEG-normalized dual-view*, 2D FFT, blok 8×8 DCT, PyTorch SRM, noise residu, & ELA) untuk menetapkan klasifikasi ketat **3 warna (`GREEN`, `YELLOW`, `RED`)**, menerbitkan Berita Acara Alasan Hukum Tertulis (Putusan MK Nomor 311/PUU-XXIV/2026) secara simultan ke PSE dan pengunggah sebelum *takedown*, mengeksekusi *rapid-takedown* SLA 4 jam + deduplikasi hash (`SHA-256` & `pHash` Hamming `≤ 5`), serta menyediakan kanal *Counter-Notice* 1 × 24 jam.
 
+> **Deployment Produksi Live (Vercel Services + Neon PostgreSQL):** `https://sovereign-id-seven.vercel.app` (Frontend Next.js + Backend FastAPI Container via `vercel.json` & `backend/Dockerfile.vercel`).
+>
 > **Pengungkapan Simulasi Sandbox Lokal:** Sertifikat X.509 PSrE Induk BSSN (`LOCAL_PSRE_SIMULATION`) dan stempel waktu RFC 3161 TSA (`LOCAL_TSA_SIMULATION`) disimulasikan melalui Root CA OpenSSL lokal di folder `certs/`. Kedua label simulasi ini ditampilkan secara eksplisit pada respons API dan bilah atas UI.
 
 ---
@@ -35,7 +37,7 @@ sovereign-id/
 │   │   │   ├── vault_zkp.py           # FaceNet RAM-only + BCH Fuzzy Extractor + Schnorr ZKP + VC 2.0
 │   │   │   ├── watermark.py           # TrustMark BCH 100-bit + SHA-256/pHash + AudioSeal/VideoSeal interface
 │   │   │   ├── c2pa_service.py        # sign_organic, sign_ai_dual_binding, verify_manifest_or_recover
-│   │   │   ├── forensics.py           # Jalur 2 independen: FFT, DCT, PyTorch SRM, Noise, ELA
+│   │   │   ├── forensics.py           # Jalur 2 independen: SwinV2 ONNX + FFT, DCT, PyTorch SRM, Noise, ELA
 │   │   │   └── saman_engine.py        # asyncio.gather, Matriks 3 Warna, MK 311, SLA 4 jam, deduplikasi
 │   │   └── routers/
 │   │       ├── vault.py               # /api/vault/*
@@ -46,8 +48,11 @@ sovereign-id/
 │   │   ├── test_vault_zkp.py
 │   │   ├── test_c2pa_watermark.py
 │   │   └── test_saman_e2e.py
+│   ├── Dockerfile.vercel              # OCI container backend untuk Vercel Services (pre-cache model ML & PKI)
+│   ├── bootstrap_sandbox.py           # Inisialisasi PKI sandbox, bobot SwinV2/TrustMark/FaceNet & 4 sampel
 │   ├── .env.example
 │   └── requirements.txt
+├── vercel.json                        # Konfigurasi multi-service Vercel (frontend Next.js + backend container)
 └── frontend/
     └── src/app/
         ├── page.tsx                   # Beranda & navigasi 3 pilar

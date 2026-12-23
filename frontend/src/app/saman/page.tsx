@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
@@ -65,9 +65,13 @@ function SamanDashboardInner() {
     "Saya mengajukan keberatan resmi bahwa konten ini merupakan karya parodi/edukasi dan meminta peninjauan ulang bukti dalam 1 x 24 jam."
   );
   const [cnEvidenceUrl, setCnEvidenceUrl] = useState("https://bukti-pembanding.example.id/doc-01");
+  const [reviewerNote, setReviewerNote] = useState(
+    "Hasil verifikasi ulang bukti ganda dan klarifikasi pengunggah telah dicatat."
+  );
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [, setTick] = useState(0);
+  const initialCaseAppliedRef = useRef(false);
 
   const selectedCase = cases.find((c) => c.case_id === selectedCaseId) ?? cases[0] ?? null;
 
@@ -76,15 +80,24 @@ function SamanDashboardInner() {
       const [caseList, hashList] = await Promise.all([listSamanCases(), listBlockedHashes()]);
       setCases(caseList);
       setBlockedHashes(hashList);
-      if (initialCaseParam && caseList.some((c) => c.case_id === initialCaseParam)) {
-        setSelectedCaseId(initialCaseParam);
-      } else if (caseList.length > 0 && !caseList.some((c) => c.case_id === selectedCaseId)) {
-        setSelectedCaseId(caseList[0]!.case_id);
-      }
+      setSelectedCaseId((prev) => {
+        if (
+          !initialCaseAppliedRef.current &&
+          initialCaseParam &&
+          caseList.some((c) => c.case_id === initialCaseParam)
+        ) {
+          initialCaseAppliedRef.current = true;
+          return initialCaseParam;
+        }
+        if (prev && caseList.some((c) => c.case_id === prev)) {
+          return prev;
+        }
+        return caseList[0]?.case_id ?? "";
+      });
     } catch (err) {
       setFeedback({ type: "err", text: err instanceof Error ? err.message : "Gagal memuat data SAMAN." });
     }
-  }, [initialCaseParam, selectedCaseId]);
+  }, [initialCaseParam]);
 
   useEffect(() => {
     void refreshData();
@@ -141,7 +154,11 @@ function SamanDashboardInner() {
     setBusy(true);
     setFeedback(null);
     try {
-      const updated = await resolveCounterNotice(selectedCase.case_id, decision);
+      const updated = await resolveCounterNotice(
+        selectedCase.case_id,
+        decision,
+        reviewerNote.trim() || undefined
+      );
       setCases((prev) => prev.map((c) => (c.case_id === updated.case_id ? updated : c)));
       setBlockedHashes(await listBlockedHashes());
       setFeedback({
@@ -693,10 +710,24 @@ function SamanDashboardInner() {
                       </p>
                     </div>
                     {cnCountdown && (
-                      <div className="rounded-lg border border-sky-300 bg-white px-3 py-2 text-right shadow-sm">
-                        <p className="text-[10px] font-bold text-sky-800">Sisa SLA 24 Jam</p>
+                      <div
+                        className={`rounded-lg border px-3 py-2 text-right shadow-sm ${
+                          selectedCase.takedown_status === "COUNTER_NOTICED"
+                            ? "border-sky-300 bg-white"
+                            : "border-emerald-300 bg-emerald-50"
+                        }`}
+                      >
+                        <p className="text-[10px] font-bold text-sky-800">
+                          {selectedCase.takedown_status === "COUNTER_NOTICED"
+                            ? "Sisa SLA 24 Jam"
+                            : "Status Adjudikasi 24 Jam"}
+                        </p>
                         <p className="font-mono text-base font-extrabold text-slate-900">
-                          {cnCountdown.text}
+                          {selectedCase.takedown_status === "COUNTER_NOTICED"
+                            ? cnCountdown.text
+                            : selectedCase.takedown_status === "RESTORED"
+                              ? "DIPUTUS · RESTORED"
+                              : "DIPUTUS · UPHOLD"}
                         </p>
                       </div>
                     )}
@@ -751,6 +782,18 @@ function SamanDashboardInner() {
                       </h4>
                       <div className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
                         {selectedCase.counter_notice_reason}
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                          Catatan Pertimbangan Auditor SAMAN 2.0
+                        </label>
+                        <input
+                          type="text"
+                          value={reviewerNote}
+                          onChange={(e) => setReviewerNote(e.target.value)}
+                          placeholder="cth: Bukti izin tertulis valid, konten dipulihkan."
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none"
+                        />
                       </div>
                       <div className="flex flex-wrap gap-3">
                         <button

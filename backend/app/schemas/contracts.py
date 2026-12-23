@@ -204,12 +204,12 @@ class Path1C2paEvidence(BaseModel):
 
 
 class Path2ForensicsEvidence(BaseModel):
-    forensic_fake_score: float = Field(..., ge=0.0, le=1.0)
-    fft_high_freq_anomaly: float = Field(..., ge=0.0, le=1.0)
-    dct_block_anomaly: float = Field(..., ge=0.0, le=1.0)
-    noise_residual_anomaly: float = Field(..., ge=0.0, le=1.0)
-    ela_compression_anomaly: float = Field(..., ge=0.0, le=1.0)
-    neural_artifact_score: float = Field(..., ge=0.0, le=1.0)
+    forensic_fake_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    fft_high_freq_anomaly: float = Field(default=0.0, ge=0.0, le=1.0)
+    dct_block_anomaly: float = Field(default=0.0, ge=0.0, le=1.0)
+    noise_residual_anomaly: float = Field(default=0.0, ge=0.0, le=1.0)
+    ela_compression_anomaly: float = Field(default=0.0, ge=0.0, le=1.0)
+    neural_artifact_score: float = Field(default=0.0, ge=0.0, le=1.0)
     regeneration_attack_suspected: bool = False
     path2_latency_ms: float = 0.0
     spectral_bands: dict[str, float] = Field(default_factory=dict)

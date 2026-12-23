@@ -3,11 +3,13 @@
 import Link from "next/link";
 import {
   Activity,
+  AlertCircle,
   CheckCircle2,
   Clock,
   Fingerprint,
   Info,
   Lock,
+  MinusCircle,
   ShieldAlert,
   Sparkles,
   Waves,
@@ -33,58 +35,60 @@ const COLOR_MEANING: Record<
   },
   YELLOW: {
     title: "Makna Lencana Kuning — Tidak Dapat Terdeteksi (Prinsip Zero-Trust)",
-    body: "Tidak ditemukan manifes C2PA organik yang utuh maupun sinyal pemulihan AI tanpa izin (misalnya foto kamera lama pra-C2PA atau metadata dihapus) DAN skor forensik sinyal di zona ragu (< 75%). Sesuai prinsip Zero-Trust, penghapusan metadata tidak pernah menghasilkan Hijau.",
+    body: "Tidak ditemukan manifes C2PA perangkat organik yang tepercaya maupun bukti konten AI tanpa izin (misalnya foto kamera biasa/HP tanpa C2PA, atau konten AI berizin ZKP sah) DAN skor forensik sinyal berada di bawah ambang karantina (< 75%). Sesuai prinsip Zero-Trust, foto tanpa C2PA tidak pernah diberi Hijau.",
     boxClasses: "border-amber-200 bg-amber-50 text-amber-950",
   },
   RED: {
-    title: "Makna Lencana Merah — Terdeteksi Deepfake (Karantina Otomatis)",
-    body: "Teridentifikasi sebagai konten sintetis AI tanpa otorisasi ZKP cawg.identity yang sah (utuh ataupun dipulihkan via TrustMark setelah metadata dilucuti), cocok dengan daftar hash terblokir, atau skor forensik sinyal tinggi (≥ 75%). Otomatis dikarantina beserta Berita Acara MK 311 & SLA 4 jam.",
+    title: "Makna Lencana Merah — Terdeteksi Deepfake / Konten AI Tanpa Izin",
+    body: "Teridentifikasi melalui Jalur 1 (manifes C2PA AI generatif, pemulihan watermark TrustMark setelah pelucutan metadata, metadata AI tertanam, atau daftar hash terblokir) ATAU melalui Jalur 2 (skor forensik sinyal/neural ≥ 75%). Otomatis dikarantina beserta Berita Acara MK 311 & SLA 4 jam.",
     boxClasses: "border-red-200 bg-red-50 text-red-950",
   },
 };
 
-function BoolRow({
+type RowTone = "good" | "bad" | "warn" | "neutral";
+
+function StatusRow({
   label,
-  value,
-  trueText = "Valid / Ada",
-  falseText = "Tidak Ada / Gagal",
-  invertDanger = false,
+  text,
+  tone,
 }: {
   label: string;
-  value: boolean | null;
-  trueText?: string;
-  falseText?: string;
-  invertDanger?: boolean;
+  text: string;
+  tone: RowTone;
 }) {
-  const isNull = value === null;
-  const good = invertDanger ? value === false : value === true;
+  const toneCfg: Record<
+    RowTone,
+    { classes: string; Icon: typeof CheckCircle2 }
+  > = {
+    good: { classes: "text-emerald-700", Icon: CheckCircle2 },
+    bad: { classes: "text-red-700", Icon: XCircle },
+    warn: { classes: "text-amber-800", Icon: AlertCircle },
+    neutral: { classes: "text-slate-500", Icon: MinusCircle },
+  };
+  const { classes, Icon } = toneCfg[tone];
+
   return (
     <div className="flex items-center justify-between gap-2 border-b border-slate-100 py-2 text-xs last:border-0">
       <span className="text-slate-600">{label}</span>
-      {isNull ? (
-        <span className="font-mono text-slate-500">Tidak Diketahui (N/A)</span>
-      ) : (
-        <span
-          className={`inline-flex items-center gap-1 font-mono font-semibold ${
-            good ? "text-emerald-700" : "text-red-700"
-          }`}
-        >
-          {good ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-          {value ? trueText : falseText}
-        </span>
-      )}
+      <span className={`inline-flex items-center gap-1 text-right font-mono font-semibold ${classes}`}>
+        <Icon className="h-3.5 w-3.5 shrink-0" />
+        <span>{text}</span>
+      </span>
     </div>
   );
 }
 
-function MeterBar({ label, value }: { label: string; value: number }) {
+function MeterBar({ label, value, subtitle }: { label: string; value: number; subtitle?: string }) {
   const pct = Math.round(Math.max(0, Math.min(1, value)) * 100);
   const barColor =
     value >= 0.75 ? "bg-red-600" : value >= 0.5 ? "bg-amber-500" : "bg-emerald-600";
   return (
     <div className="space-y-1">
-      <div className="flex justify-between text-[11px]">
-        <span className="font-medium text-slate-700">{label}</span>
+      <div className="flex justify-between gap-2 text-[11px]">
+        <span className="font-medium text-slate-700">
+          {label}
+          {subtitle && <span className="ml-1 text-[10px] text-slate-400">({subtitle})</span>}
+        </span>
         <span className="font-mono font-semibold text-slate-900">{(value * 100).toFixed(1)}%</span>
       </div>
       <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
@@ -102,6 +106,67 @@ export function CredentialsModal({ audit, onClose }: CredentialsModalProps) {
   const p1 = audit.path1_c2pa_json;
   const p2 = audit.path2_forensics_json;
   const meaning = COLOR_MEANING[audit.status_color];
+  const isOrganicVerified = p1.jumbf_present && p1.trained_algorithmic_media === false;
+  const isExternalValidSigner =
+    p1.jumbf_present && p1.jumbf_signature_valid && !p1.cert_chain_valid && Boolean(p1.cert_issuer || p1.cert_subject);
+
+  // Compute human-friendly Path 1 row states without false red X icons on organic/non-C2PA photos
+  const jumbfRow: { text: string; tone: RowTone } = p1.jumbf_present
+    ? { text: "Utuh (Present)", tone: "good" }
+    : p1.soft_binding_recovered
+      ? { text: "Dilucuti (Pulih via TrustMark)", tone: "warn" }
+      : { text: "Tidak Ada (Non-C2PA)", tone: "neutral" };
+
+  const coseRow: { text: string; tone: RowTone } = !p1.jumbf_present
+    ? { text: "N/A (Tanpa JUMBF)", tone: "neutral" }
+    : p1.jumbf_signature_valid
+      ? { text: "Terverifikasi Utuh", tone: "good" }
+      : { text: "Rusak / Dimodifikasi", tone: "bad" };
+
+  const certRow: { text: string; tone: RowTone } = p1.cert_chain_valid
+    ? { text: `Valid (${p1.signer_role ?? "TRUSTED"})`, tone: "good" }
+    : isExternalValidSigner
+      ? { text: `CA Eksternal (${p1.cert_issuer ?? p1.cert_subject})`, tone: "warn" }
+      : p1.signer_role === "EMBEDDED_AI_METADATA"
+        ? { text: p1.cert_issuer ?? "Metadata AI Tertanam", tone: "bad" }
+        : p1.jumbf_present
+          ? { text: "Tidak Tepercaya / Self-Signed", tone: "bad" }
+          : { text: "N/A (Tanpa Sertifikat)", tone: "neutral" };
+
+  const tsaRow: { text: string; tone: RowTone } = p1.tsa_valid
+    ? { text: p1.tsa_timestamp ?? "Valid", tone: "good" }
+    : p1.tsa_timestamp
+      ? { text: `${p1.tsa_timestamp} (Tanpa Root TSA)`, tone: "warn" }
+      : p1.jumbf_present
+        ? { text: "Tidak Disertakan Penerbit", tone: "neutral" }
+        : { text: "N/A (Non-C2PA)", tone: "neutral" };
+
+  const aiRow: { text: string; tone: RowTone } =
+    p1.trained_algorithmic_media === true
+      ? { text: "TRUE (Konten AI Generatif)", tone: "bad" }
+      : p1.trained_algorithmic_media === false
+        ? { text: "FALSE (Tangkapan Organik)", tone: "good" }
+        : { text: "Tidak Diketahui (Non-C2PA)", tone: "neutral" };
+
+  const cawgRow: { text: string; tone: RowTone } = p1.cawg_identity_valid
+    ? { text: "Valid (Schnorr ZKP)", tone: "good" }
+    : p1.cawg_identity_present
+      ? { text: "Tidak Valid / DID Dicabut", tone: "bad" }
+      : p1.trained_algorithmic_media === true
+        ? { text: "Tidak Ada Izin ZKP", tone: "bad" }
+        : { text: "Opsional (Tidak Wajib)", tone: "neutral" };
+
+  const wmRow: { text: string; tone: RowTone } = p1.soft_binding_recovered
+    ? { text: "Pulih via /matches/byContent", tone: "warn" }
+    : p1.soft_binding_detected
+      ? { text: "Terdeteksi di Piksel", tone: "good" }
+      : isOrganicVerified
+        ? { text: "N/A (Foto Organik)", tone: "neutral" }
+        : { text: "Tidak Terdeteksi", tone: "neutral" };
+
+  const blockRow: { text: string; tone: RowTone } = p1.blocked_hash_match
+    ? { text: `COCOK (${p1.blocked_hash_match_type ?? "HASH"})`, tone: "bad" }
+    : { text: "Bersih", tone: "good" };
 
   return (
     <div
@@ -121,7 +186,7 @@ export function CredentialsModal({ audit, onClose }: CredentialsModalProps) {
               <h2 className="text-base font-bold text-slate-900">
                 Content Credentials &amp; Audit Bukti Ganda
               </h2>
-              <StatusBadge color={audit.status_color} compact />
+              <StatusBadge color={audit.status_color} quarantined={audit.quarantined} compact />
             </div>
             <p className="font-mono text-[11px] text-slate-500">
               {audit.filename} · {audit.uploader_handle} · Latensi Paralel:{" "}
@@ -141,6 +206,14 @@ export function CredentialsModal({ audit, onClose }: CredentialsModalProps) {
         </div>
 
         <div className="space-y-5 p-6">
+          {audit.status_color === "RED" && !audit.quarantined && (
+            <div className="rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-950">
+              <strong>Status Adjudikasi Counter-Notice:</strong> Konten ini memiliki riwayat audit
+              Merah, namun telah <strong>dipulihkan (RESTORED)</strong> setelah peninjauan keberatan
+              1 × 24 jam di SAMAN 2.0.
+            </div>
+          )}
+
           {/* Penjelasan Singkat Makna Warna */}
           <div className={`rounded-xl border p-4 ${meaning.boxClasses}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -186,61 +259,26 @@ export function CredentialsModal({ audit, onClose }: CredentialsModalProps) {
               </div>
 
               <div>
-                <BoolRow
-                  label="Manifes JUMBF C2PA"
-                  value={p1.jumbf_present}
-                  trueText="Utuh (Present)"
-                  falseText="Tidak Ada / Terlucuti"
-                />
-                <BoolRow
-                  label="Tanda Tangan COSE & Hash"
-                  value={p1.jumbf_present ? p1.jumbf_signature_valid : false}
-                  trueText="Terverifikasi"
-                  falseText="Tidak Terverifikasi"
-                />
-                <BoolRow
-                  label="Rantai X.509 Root CA"
-                  value={p1.cert_chain_valid}
-                  trueText={`Valid (${p1.signer_role ?? "TRUSTED"})`}
-                  falseText="Tidak Tepercaya / Absen"
-                />
-                <BoolRow
-                  label="Stempel Waktu TSA"
-                  value={p1.tsa_valid}
-                  trueText={p1.tsa_timestamp ?? "Valid"}
-                  falseText="Absen / Tidak Valid"
-                />
-                <BoolRow
-                  label="trainedAlgorithmicMedia (AI)"
-                  value={p1.trained_algorithmic_media}
-                  trueText="TRUE (Konten AI)"
-                  falseText="FALSE (Organik)"
-                  invertDanger
-                />
-                <BoolRow
-                  label="Otorisasi cawg.identity (ZKP)"
-                  value={p1.cawg_identity_valid}
-                  trueText="Valid (Schnorr ZKP)"
-                  falseText={
-                    p1.cawg_identity_present ? "Tidak Valid / Dicabut" : "Tidak Ada Izin ZKP"
-                  }
-                />
-                <BoolRow
-                  label="TrustMark Soft-Binding"
-                  value={p1.soft_binding_detected}
-                  trueText={
-                    p1.soft_binding_recovered ? "Pulih via /matches/byContent" : "Terdeteksi"
-                  }
-                  falseText="Tidak Terdeteksi"
-                />
-                <BoolRow
-                  label="Deduplikasi Hash Terblokir"
-                  value={p1.blocked_hash_match}
-                  trueText={`COCOK (${p1.blocked_hash_match_type ?? "HASH"})`}
-                  falseText="Bersih"
-                  invertDanger
-                />
+                <StatusRow label="Manifes JUMBF C2PA" text={jumbfRow.text} tone={jumbfRow.tone} />
+                <StatusRow label="Tanda Tangan COSE & Hash" text={coseRow.text} tone={coseRow.tone} />
+                <StatusRow label="Penerbit / Rantai X.509" text={certRow.text} tone={certRow.tone} />
+                <StatusRow label="Stempel Waktu TSA" text={tsaRow.text} tone={tsaRow.tone} />
+                <StatusRow label="trainedAlgorithmicMedia (AI)" text={aiRow.text} tone={aiRow.tone} />
+                <StatusRow label="Otorisasi cawg.identity (ZKP)" text={cawgRow.text} tone={cawgRow.tone} />
+                <StatusRow label="TrustMark Soft-Binding" text={wmRow.text} tone={wmRow.tone} />
+                <StatusRow label="Deduplikasi Hash Terblokir" text={blockRow.text} tone={blockRow.tone} />
               </div>
+
+              {(p1.cert_issuer || p1.cert_subject) && (
+                <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-[10px] text-slate-700">
+                  <p className="font-semibold text-slate-900">
+                    Penanda Tangan: {p1.cert_subject ?? p1.cert_issuer}
+                  </p>
+                  {p1.cert_issuer && p1.cert_subject && p1.cert_issuer !== p1.cert_subject && (
+                    <p className="text-slate-500">Issuer: {p1.cert_issuer}</p>
+                  )}
+                </div>
+              )}
 
               {p1.recovered_manifest_id && (
                 <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-950">
@@ -268,7 +306,7 @@ export function CredentialsModal({ audit, onClose }: CredentialsModalProps) {
                 <div className="flex items-center gap-2">
                   <Waves className="h-4 w-4 text-indigo-700" />
                   <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-900">
-                    Jalur 2 · Forensik Sinyal Independen
+                    Jalur 2 · Forensik Sinyal &amp; Neural
                   </h3>
                 </div>
                 <span className="font-mono text-[10px] font-semibold text-slate-500">
@@ -279,7 +317,7 @@ export function CredentialsModal({ audit, onClose }: CredentialsModalProps) {
               <div className="mb-4 rounded-lg border border-slate-200 bg-white p-3">
                 <div className="flex items-baseline justify-between">
                   <span className="text-xs font-medium text-slate-600">
-                    Skor Anomali Forensik
+                    Skor Indikasi Sintetis / Manipulasi
                   </span>
                   <span
                     className={`font-mono text-2xl font-extrabold ${
@@ -294,22 +332,40 @@ export function CredentialsModal({ audit, onClose }: CredentialsModalProps) {
                   </span>
                 </div>
                 <p className="mt-1 text-[10px] text-slate-500">
-                  Ambang Hijau &lt; 50% · Ambang Merah ≥ 75% (Independen dari Jalur 1)
+                  Ambang Hijau &lt; 50% · Ambang Merah ≥ 75% (Murni Piksel, Independen dari Metadata)
                 </p>
               </div>
 
               <div className="space-y-2.5">
-                <MeterBar label="Spektrum FFT Frekuensi Tinggi" value={p2.fft_high_freq_anomaly} />
-                <MeterBar label="Artefak Blok DCT 8x8" value={p2.dct_block_anomaly} />
-                <MeterBar label="Inkonsistensi Noise Residu" value={p2.noise_residual_anomaly} />
-                <MeterBar label="Residu Neural PyTorch SRM" value={p2.neural_artifact_score} />
-                <MeterBar label="Error Level Analysis (ELA)" value={p2.ela_compression_anomaly} />
+                <MeterBar
+                  label="Detektor Neural AI & Residu SRM"
+                  value={p2.neural_artifact_score}
+                  subtitle="SwinV2 ONNX + SRM"
+                />
+                <MeterBar
+                  label="Spektrum FFT Frekuensi Tinggi"
+                  value={p2.fft_high_freq_anomaly}
+                />
+                <MeterBar
+                  label="Inkonsistensi Noise Spasial"
+                  value={p2.noise_residual_anomaly}
+                />
+                <MeterBar
+                  label="Artefak Blok DCT 8x8"
+                  value={p2.dct_block_anomaly}
+                  subtitle="Pendukung"
+                />
+                <MeterBar
+                  label="Error Level Analysis (ELA)"
+                  value={p2.ela_compression_anomaly}
+                  subtitle="Pendukung"
+                />
               </div>
 
               {p2.regeneration_attack_suspected && (
                 <div className="mt-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] font-medium text-red-900">
                   <ShieldAlert className="h-4 w-4 shrink-0 text-red-700" />
-                  <span>Terindikasi artefak Regeneration Attack / penghapusan watermark.</span>
+                  <span>Terindikasi pola sintetis neural / Regeneration Attack pada sinyal piksel.</span>
                 </div>
               )}
             </div>

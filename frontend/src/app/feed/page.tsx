@@ -1,17 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Camera,
+  CheckCircle2,
   Clock,
   Cpu,
   FlaskConical,
+  ImageOff,
   Play,
   RefreshCw,
   Scissors,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   Upload,
 } from "lucide-react";
@@ -34,6 +36,62 @@ const SAMPLE_FILENAMES = new Set([
   "03_deepfake_unauth.jpg",
   "04_deepfake_stripped.jpg",
 ]);
+
+const SESSION_THUMB_STORAGE_KEY = "sovereign_feed_client_thumbs_v1";
+
+function loadSessionThumbCache(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_THUMB_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSessionThumb(sha256: string, auditId: string, dataUrl: string): void {
+  if (typeof window === "undefined" || !dataUrl) return;
+  try {
+    const current = loadSessionThumbCache();
+    const next: Record<string, string> = {
+      [sha256]: dataUrl,
+      [auditId]: dataUrl,
+      ...current,
+    };
+    next[sha256] = dataUrl;
+    next[auditId] = dataUrl;
+    // Cap to 36 entries so sessionStorage stays tiny (100% browser-only, never sent to server)
+    const entries = Object.entries(next).slice(0, 36);
+    window.sessionStorage.setItem(SESSION_THUMB_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+async function createClientMicroThumbnail(sourceFile: File): Promise<string> {
+  const objectUrl = URL.createObjectURL(sourceFile);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("thumb load error"));
+      el.src = objectUrl;
+    });
+    const maxDim = 280;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return "";
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.72);
+  } catch {
+    return "";
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 async function stripMetadataInBrowserQ75(sourceFile: File): Promise<File> {
   const objectUrl = URL.createObjectURL(sourceFile);
@@ -64,6 +122,78 @@ async function stripMetadataInBrowserQ75(sourceFile: File): Promise<File> {
   }
 }
 
+function bufferContainsAscii(bytes: Uint8Array, needle: string): boolean {
+  const nLen = needle.length;
+  if (nLen === 0 || bytes.length < nLen) return false;
+  const codes = Array.from(needle).map((ch) => ch.charCodeAt(0));
+  const first = codes[0]!;
+  const limit = bytes.length - nLen;
+  for (let i = 0; i <= limit; i++) {
+    if (bytes[i] !== first) continue;
+    let ok = true;
+    for (let j = 1; j < nLen; j++) {
+      if (bytes[i + j] !== codes[j]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+async function normalizeLargeUploadForVercel(file: File): Promise<File> {
+  // Vercel Functions cap request payloads at 4.5 MB. Keep files <= 3.8 MB byte-identical.
+  if (file.size <= 3.8 * 1024 * 1024) return file;
+
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const hasEmbeddedProvenance =
+    bufferContainsAscii(bytes, "c2pa") ||
+    bufferContainsAscii(bytes, "jumb") ||
+    bufferContainsAscii(bytes, "caBX") ||
+    bufferContainsAscii(bytes, "DigitalSourceType") ||
+    bufferContainsAscii(bytes, "parameters") ||
+    bufferContainsAscii(bytes, "KSampler");
+
+  if (hasEmbeddedProvenance) {
+    if (file.size > 4.4 * 1024 * 1024) {
+      throw new Error(
+        "Berkas melebihi batas payload 4.5 MB Vercel dan memiliki metadata C2PA/AI tertanam (tidak dikecilkan otomatis agar tanda tangan kriptografis tetap utuh)."
+      );
+    }
+    return file;
+  }
+
+  // Plain high-megapixel camera photo (>3.8 MB, no C2PA): downscale gently to <=1920px Q=0.92
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Gagal membaca berkas gambar ukuran besar."));
+      el.src = objectUrl;
+    });
+    const maxDim = 1920;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Gagal menyesuaikan ukuran gambar."))),
+        "image/jpeg",
+        0.92
+      );
+    });
+    return new File([blob], file.name, { type: "image/jpeg" });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export default function FeedPage() {
   const [samples, setSamples] = useState<SampleInfo[]>([]);
   const [audits, setAudits] = useState<MediaAuditResponse[]>([]);
@@ -71,6 +201,7 @@ export default function FeedPage() {
   const [selectedAudit, setSelectedAudit] = useState<MediaAuditResponse | null>(null);
 
   // Manual upload & live simulator state
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [lastSignedFile, setLastSignedFile] = useState<File | null>(null);
   const [uploaderHandle, setUploaderHandle] = useState("@warga_demo");
@@ -89,13 +220,25 @@ export default function FeedPage() {
   }, []);
 
   useEffect(() => {
+    setPreviewMap(loadSessionThumbCache());
     void loadInitial();
   }, [loadInitial]);
 
-  async function submitFile(file: File, handle: string) {
-    const objectUrl = URL.createObjectURL(file);
-    const result = await uploadPseMedia(file, handle);
-    setPreviewMap((prev) => ({ ...prev, [result.audit_id]: objectUrl }));
+  async function submitFile(rawFile: File, handle: string) {
+    const file = await normalizeLargeUploadForVercel(rawFile);
+    const [objectUrl, microDataUrl, result] = await Promise.all([
+      Promise.resolve(URL.createObjectURL(file)),
+      createClientMicroThumbnail(file),
+      uploadPseMedia(file, handle),
+    ]);
+    if (microDataUrl) {
+      saveSessionThumb(result.file_sha256, result.audit_id, microDataUrl);
+    }
+    setPreviewMap((prev) => ({
+      ...prev,
+      [result.audit_id]: microDataUrl || objectUrl,
+      [result.file_sha256]: microDataUrl || objectUrl,
+    }));
     setAudits((prev) => [result, ...prev.filter((x) => x.audit_id !== result.audit_id)]);
     return result;
   }
@@ -113,6 +256,9 @@ export default function FeedPage() {
       const res = await submitFile(uploadFile, uploaderHandle);
       setSelectedAudit(res);
       setUploadFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal mengunggah media.");
     } finally {
@@ -230,7 +376,12 @@ export default function FeedPage() {
 
   function resolveThumbnail(audit: MediaAuditResponse): string | null {
     if (previewMap[audit.audit_id]) return previewMap[audit.audit_id]!;
+    if (previewMap[audit.file_sha256]) return previewMap[audit.file_sha256]!;
     if (SAMPLE_FILENAMES.has(audit.filename)) return getSampleImageUrl(audit.filename);
+    for (const sName of SAMPLE_FILENAMES) {
+      const stem = sName.replace(/\.jpg$/, "");
+      if (audit.filename.includes(stem)) return getSampleImageUrl(sName);
+    }
     return null;
   }
 
@@ -351,8 +502,9 @@ export default function FeedPage() {
                 Berkas Citra (JPEG/PNG)
               </label>
               <input
+                ref={fileInputRef}
                 type="file"
-                accept="image/jpeg,image/png"
+                accept="image/jpeg,image/png,image/webp"
                 onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
                 className="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 file:mr-2.5 file:rounded-lg file:border-0 file:bg-slate-900 file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-white"
               />
@@ -448,9 +600,14 @@ export default function FeedPage() {
                         }`}
                       />
                     ) : (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-slate-400">
-                        <ShieldCheck className="h-10 w-10 opacity-40" />
-                        <span className="font-mono text-[11px]">{audit.filename}</span>
+                      <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-100 px-6 text-center text-slate-500">
+                        <ImageOff className="h-8 w-8 opacity-45" />
+                        <span className="max-w-full truncate font-mono text-[11px] font-semibold text-slate-700">
+                          {audit.filename}
+                        </span>
+                        <span className="text-[10px] leading-snug text-slate-400">
+                          Pratinjau tidak disimpan di server (Privasi Zero-Raw-Media ISO/IEC 24745)
+                        </span>
                       </div>
                     )}
 
@@ -458,6 +615,7 @@ export default function FeedPage() {
                     <div className="absolute right-3 top-3 z-20">
                       <StatusBadge
                         color={audit.status_color}
+                        quarantined={audit.quarantined}
                         compact
                         onClick={() => setSelectedAudit(audit)}
                         title="Klik untuk membuka modal Content Credentials"
@@ -473,6 +631,14 @@ export default function FeedPage() {
                     >
                       cr
                     </button>
+
+                    {/* Restored via Counter-Notice Pill */}
+                    {audit.status_color === "RED" && !audit.quarantined && (
+                      <div className="absolute bottom-3 left-3 z-20 inline-flex items-center gap-1 rounded-full border border-emerald-300 bg-emerald-50/95 px-2.5 py-1 font-mono text-[10px] font-bold text-emerald-900 shadow-sm">
+                        <CheckCircle2 className="h-3 w-3 text-emerald-700" />
+                        DIPULIHKAN (COUNTER-NOTICE)
+                      </div>
+                    )}
 
                     {/* Quarantine Overlay for RED */}
                     {audit.quarantined && (
@@ -504,11 +670,21 @@ export default function FeedPage() {
                         {audit.filename}
                       </p>
 
-                      {/* Mini telemetry chips */}
+                      {/* Mini telemetry chips showing clear detection source */}
                       <div className="flex flex-wrap gap-1.5 pt-1 font-mono text-[10px]">
                         <span className="rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
-                          JUMBF: {p1.jumbf_present ? "Ada" : "Kosong"}
+                          C2PA: {p1.jumbf_present ? "Ada" : "Kosong"}
                         </span>
+                        {p1.trained_algorithmic_media === true && p1.jumbf_present && (
+                          <span className="rounded-md border border-red-300 bg-red-100 px-2 py-0.5 font-bold text-red-900">
+                            Klaim AI{p1.cert_issuer ? ` (${p1.cert_issuer.split(",")[0]})` : ""}
+                          </span>
+                        )}
+                        {p1.signer_role === "EMBEDDED_AI_METADATA" && (
+                          <span className="rounded-md border border-red-300 bg-red-100 px-2 py-0.5 font-bold text-red-900">
+                            Metadata AI
+                          </span>
+                        )}
                         {p1.soft_binding_recovered && (
                           <span className="rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 font-bold text-amber-900">
                             TrustMark Pulih
@@ -519,8 +695,20 @@ export default function FeedPage() {
                             Hash Diblokir
                           </span>
                         )}
-                        <span className="rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
-                          Jalur 2: {(p2.forensic_fake_score * 100).toFixed(1)}%
+                        {audit.status_color === "YELLOW" && !p1.jumbf_present && !p1.soft_binding_recovered && (
+                          <span className="inline-flex items-center gap-0.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 font-semibold text-amber-900">
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            Zero-Trust
+                          </span>
+                        )}
+                        <span
+                          className={`rounded-md border px-2 py-0.5 font-semibold ${
+                            p2.forensic_fake_score >= 0.75
+                              ? "border-red-300 bg-red-100 font-bold text-red-900"
+                              : "border-slate-200 bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          Sinyal: {(p2.forensic_fake_score * 100).toFixed(1)}%
                         </span>
                       </div>
                     </div>

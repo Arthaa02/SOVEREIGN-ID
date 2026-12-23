@@ -49,12 +49,13 @@ class Settings(BaseSettings):
     # Samples directory
     samples_dir: str = str(REPO_ROOT / "samples")
 
-    # Watermark & Signal Forensics thresholds (Section 5)
+    # Watermark & Signal/Neural Forensics thresholds (Section 5)
     trustmark_model_type: str = "Q"
     watermark_payload_bits: int = 100
     forensic_red_threshold: float = 0.75
     forensic_green_max_threshold: float = 0.50
     phash_hamming_threshold: int = 5
+    forensics_onnx_model_path: str = ""
 
     # Consent token expiration
     consent_token_ttl_minutes: int = 30

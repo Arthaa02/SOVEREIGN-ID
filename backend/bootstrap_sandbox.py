@@ -235,9 +235,20 @@ def warm_models_and_generate_samples(samples_dir: Path) -> None:
     from app.db.database import SessionLocal, init_db
     from app.db.models import SoftBindingRegistry
     from app.modules.c2pa_service import sign_ai_dual_binding, sign_organic
-    from app.modules.forensics import analyze_signal_forensics
+    from app.modules.forensics import (
+        _get_swinv2_session,
+        analyze_signal_forensics,
+        ensure_forensics_onnx_model,
+    )
     from app.modules.vault_zkp import _get_bch, _get_face_models, get_face_extractor_status
     from app.modules.watermark import get_watermark_adapter
+
+    print("[bootstrap] Pre-caching SwinV2 ONNX AI detector weights...")
+    onnx_path = ensure_forensics_onnx_model()
+    ort_sess = _get_swinv2_session()
+    if ort_sess is None:
+        raise RuntimeError(f"Failed to initialize ONNX Runtime session for {onnx_path}")
+    print(f"[bootstrap] SwinV2 ONNX AI detector verified ({onnx_path.stat().st_size:,} bytes).")
 
     print("[bootstrap] Pre-warming TrustMark Q neural watermark weights...")
     get_watermark_adapter()._get_engine()

@@ -16,9 +16,10 @@ torch>=2.2.0
 torchvision>=0.17.0
 facenet-pytorch==2.5.3
 
-# C2PA Provenance, TrustMark Soft-Binding & Image/Signal Forensics
+# C2PA Provenance, TrustMark Soft-Binding & Image/Signal/Neural Forensics
 c2pa-python>=0.10.0
 trustmark>=0.8.0
+onnxruntime>=1.19.0
 Pillow>=10.0.0
 opencv-python-headless>=4.10.0
 imagehash>=4.3.1

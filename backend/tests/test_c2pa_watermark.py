@@ -454,3 +454,132 @@ def test_phase2_audio_video_adapter_interfaces() -> None:
         audio.embed(b"dummy")
     with pytest.raises(NotImplementedError):
         video.extract(b"dummy")
+
+
+def test_external_c2pa_composite_ai_and_embedded_png_ai_metadata(db_session: Session) -> None:
+    """Verify real-world C2PA `compositeWithTrainedAlgorithmicMedia` (case-insensitive) & embedded PNG AI metadata."""
+    from PIL.PngImagePlugin import PngInfo
+
+    # 1. External CA signing `compositeWithTrainedAlgorithmicMedia` (e.g. OpenAI / Generative Fill)
+    ext_ca_key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.now(timezone.utc)
+    ca_subj = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COUNTRY_NAME, "US"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "External AI Corp"),
+            x509.NameAttribute(NameOID.COMMON_NAME, "External AI Media Root CA"),
+        ]
+    )
+    ext_ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_subj)
+        .issuer_name(ca_subj)
+        .public_key(ext_ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ext_ca_key.public_key()), critical=False)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=1), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .sign(ext_ca_key, hashes.SHA256())
+    )
+    leaf_key = ec.generate_private_key(ec.SECP256R1())
+    leaf_subj = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COUNTRY_NAME, "US"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "External AI Corp"),
+            x509.NameAttribute(NameOID.COMMON_NAME, "External Generative AI Service"),
+        ]
+    )
+    leaf_cert = (
+        x509.CertificateBuilder()
+        .subject_name(leaf_subj)
+        .issuer_name(ca_subj)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=30))
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(leaf_key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ext_ca_key.public_key()), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.EMAIL_PROTECTION]), critical=False)
+        .sign(ext_ca_key, hashes.SHA256())
+    )
+    chain_pem = leaf_cert.public_bytes(serialization.Encoding.PEM) + ext_ca_cert.public_bytes(
+        serialization.Encoding.PEM
+    )
+    key_pem = leaf_key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+
+    raw = _make_textured_photo_bytes(91)
+    signer = c2pa.Signer.from_info(
+        c2pa.C2paSignerInfo(alg=b"es256", sign_cert=chain_pem, private_key=key_pem, ta_url=None)
+    )
+    mdef = {
+        "claim_generator": "GenerativeFill/2.0",
+        "title": "composite_ai.jpg",
+        "format": "image/jpeg",
+        "assertions": [
+            {
+                "label": "c2pa.actions",
+                "data": {
+                    "actions": [
+                        {
+                            "action": "c2pa.created",
+                            "digitalSourceType": "http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia",
+                        }
+                    ]
+                },
+            }
+        ],
+    }
+    dst = io.BytesIO()
+    c2pa.Builder(mdef).sign(signer, "image/jpeg", io.BytesIO(raw), dst)
+
+    ev_ext = verify_manifest_or_recover(dst.getvalue(), db=db_session)
+    assert ev_ext.jumbf_present is True
+    assert ev_ext.jumbf_signature_valid is True
+    assert ev_ext.cert_chain_valid is False
+    assert ev_ext.trained_algorithmic_media is True
+    assert ev_ext.signer_role == "EXTERNAL_AI_PROVIDER"
+
+    # 2. PNG with embedded Stable Diffusion generation parameters (no C2PA JUMBF)
+    pil_img = Image.open(io.BytesIO(raw)).convert("RGB")
+    png_meta = PngInfo()
+    png_meta.add_text("parameters", "ultra realistic portrait\nSteps: 28, Sampler: DPM++ 2M Karras, CFG scale: 7.0")
+    png_buf = io.BytesIO()
+    pil_img.save(png_buf, format="PNG", pnginfo=png_meta)
+
+    ev_png = verify_manifest_or_recover(png_buf.getvalue(), db=db_session, filename="innocent_photo.png")
+    assert ev_png.jumbf_present is False
+    assert ev_png.trained_algorithmic_media is True
+    assert ev_png.signer_role == "EMBEDDED_AI_METADATA"
+

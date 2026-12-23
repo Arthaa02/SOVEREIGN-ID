@@ -3,6 +3,7 @@ import type { AuditStatusColor } from "@/lib/types";
 
 interface StatusBadgeProps {
   color: AuditStatusColor;
+  quarantined?: boolean;
   compact?: boolean;
   onClick?: () => void;
   title?: string;
@@ -39,8 +40,23 @@ const CONFIG: Record<
   },
 };
 
-export function StatusBadge({ color, compact = false, onClick, title }: StatusBadgeProps) {
-  const cfg = CONFIG[color];
+export function StatusBadge({
+  color,
+  quarantined,
+  compact = false,
+  onClick,
+  title,
+}: StatusBadgeProps) {
+  const isRestoredRed = color === "RED" && quarantined === false;
+  const cfg = isRestoredRed
+    ? {
+        shortLabel: "MERAH · Dipulihkan (Counter-Notice)",
+        fullLabel: "MERAH — Dipulihkan via Counter-Notice",
+        classes:
+          "border-rose-600 bg-rose-100 text-rose-950 shadow-sm shadow-rose-900/10",
+        Icon: CheckCircle2,
+      }
+    : CONFIG[color];
   const Icon = cfg.Icon;
   const baseClass = `inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold tracking-wide transition ${cfg.classes}`;
 

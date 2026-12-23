@@ -64,9 +64,13 @@ def detect_mime_type(image_bytes: bytes, filename: str = "") -> str:
         return "image/png"
     if image_bytes.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
+    if len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
     lower = filename.lower()
     if lower.endswith(".png"):
         return "image/png"
+    if lower.endswith(".webp"):
+        return "image/webp"
     return "image/jpeg"
 
 
@@ -664,6 +668,166 @@ def _verify_signer_cert_chain(
     return True, issuer, cn, "UNKNOWN"
 
 
+_KNOWN_AI_GENERATORS: tuple[tuple[str, str], ...] = (
+    ("openai", "OpenAI"),
+    ("chatgpt", "OpenAI ChatGPT"),
+    ("dall-e", "OpenAI DALL-E"),
+    ("dalle", "OpenAI DALL-E"),
+    ("firefly", "Adobe Firefly"),
+    ("midjourney", "Midjourney"),
+    ("stable diffusion", "Stable Diffusion"),
+    ("comfyui", "ComfyUI"),
+    ("novelai", "NovelAI"),
+    ("invokeai", "InvokeAI"),
+    ("fooocus", "Fooocus"),
+    ("imagen", "Google Imagen"),
+    ("synthid", "Google SynthID"),
+    ("black forest labs", "Black Forest Labs Flux"),
+    ("bing image creator", "Microsoft Bing Image Creator"),
+    ("microsoft designer", "Microsoft Designer"),
+    ("meta ai", "Meta AI"),
+    ("ideogram", "Ideogram AI"),
+    ("leonardo", "Leonardo AI"),
+    ("runway", "Runway"),
+)
+
+
+def _detect_ai_from_manifest_store(
+    manifest_store: dict[str, Any],
+    active_manifest: dict[str, Any],
+    assertion_map: dict[str, dict[str, Any]],
+    role: str,
+    sig_info: dict[str, Any],
+) -> bool | None:
+    """Detect generative AI provenance across C2PA v1/v2 actions, ingredients, and generator claims."""
+    trained_ai: bool | None = None
+    saw_organic_capture = False
+
+    def _scan_actions_dict(data: dict[str, Any]) -> None:
+        nonlocal trained_ai, saw_organic_capture
+        for list_key in ("actions", "templates"):
+            for act in data.get(list_key, []) or []:
+                if not isinstance(act, dict):
+                    continue
+                dst = str(act.get("digitalSourceType", "")).lower()
+                if any(
+                    tok in dst
+                    for tok in (
+                        "trainedalgorithmicmedia",  # covers trainedAlgorithmicMedia & compositeWithTrainedAlgorithmicMedia
+                        "algorithmicmedia",
+                        "algorithmicallyenhanced",
+                        "virtualrecording",
+                    )
+                ):
+                    trained_ai = True
+                elif any(
+                    tok in dst
+                    for tok in ("digitalcapture", "computationalcapture", "negativescan", "positivescan")
+                ):
+                    saw_organic_capture = True
+
+    # 1. Scan active manifest assertions
+    for lbl, data in assertion_map.items():
+        if lbl.startswith("c2pa.actions") and isinstance(data, dict):
+            _scan_actions_dict(data)
+
+    # 2. Scan ingredient/parent manifests inside the store (catches AI image later cropped/resized)
+    for mf in (manifest_store.get("manifests") or {}).values():
+        if not isinstance(mf, dict):
+            continue
+        for item in mf.get("assertions", []) or []:
+            if isinstance(item, dict) and str(item.get("label", "")).startswith("c2pa.actions"):
+                d = item.get("data")
+                if isinstance(d, dict):
+                    _scan_actions_dict(d)
+
+    # 3. Sovereign explicit provenance assertion or local AI_PROVIDER cert role
+    sov_prov = assertion_map.get("sovereign.provenance", {})
+    if "trainedAlgorithmicMedia" in sov_prov:
+        trained_ai = bool(sov_prov["trainedAlgorithmicMedia"])
+    if role == "AI_PROVIDER":
+        trained_ai = True
+
+    # 4. Fallback: check claim_generator / claim_generator_info / signer organization for unambiguous AI tools
+    if trained_ai is None:
+        gen_blobs = [
+            str(active_manifest.get("claim_generator") or ""),
+            json.dumps(active_manifest.get("claim_generator_info") or []),
+            str(sig_info.get("issuer") or ""),
+            str(sig_info.get("common_name") or ""),
+        ]
+        combined_low = " ".join(gen_blobs).lower()
+        if any(marker in combined_low for marker, _label in _KNOWN_AI_GENERATORS):
+            trained_ai = True
+        elif saw_organic_capture:
+            trained_ai = False
+
+    return trained_ai
+
+
+def _inspect_embedded_ai_metadata(image_bytes: bytes) -> tuple[bool, str | None]:
+    """Inspect internal EXIF, XMP, and PNG text chunks for explicit generative AI provenance.
+
+    Strictly inspects embedded file metadata only (NEVER inspects filename — Rule 2).
+    """
+    # 1. Raw XMP IPTC DigitalSourceType scan (e.g. Google Imagen / Gemini / Adobe XMP without JUMBF)
+    head_tail = image_bytes[:65536] + (image_bytes[-32768:] if len(image_bytes) > 65536 else b"")
+    low_bytes = head_tail.lower()
+    if (
+        b"digitalsourcetype" in low_bytes
+        and (
+            b"trainedalgorithmicmedia" in low_bytes
+            or b"compositewithtrainedalgorithmicmedia" in low_bytes
+            or b"algorithmicmedia" in low_bytes
+        )
+    ):
+        return True, "XMP IPTC DigitalSourceType (trainedAlgorithmicMedia)"
+
+    try:
+        pil_img = Image.open(io.BytesIO(image_bytes))
+    except Exception:
+        return False, None
+
+    # 2. PNG text chunks (Automatic1111 / Forge / Fooocus / ComfyUI / NovelAI / Midjourney)
+    info = pil_img.info or {}
+    params_txt = str(info.get("parameters") or "")
+    if "Steps:" in params_txt and ("Sampler:" in params_txt or "CFG scale:" in params_txt):
+        return True, "Stable Diffusion Generation Parameters (PNG tEXt)"
+
+    for comfy_key in ("prompt", "workflow"):
+        val = str(info.get(comfy_key) or "")
+        if any(node in val for node in ("KSampler", "CheckpointLoader", "UNETLoader", "FluxGuidance", "CLIPTextEncode")):
+            return True, f"ComfyUI Diffusion Graph (PNG {comfy_key})"
+
+    text_candidates: list[str] = []
+    for k in ("Software", "Source", "Comment", "Description", "Author", "Disclaimer", "XML:com.adobe.xmp"):
+        if k in info and isinstance(info[k], (str, bytes)):
+            raw_v = info[k].decode("utf-8", errors="ignore") if isinstance(info[k], bytes) else info[k]
+            text_candidates.append(raw_v)
+
+    # 3. EXIF tags (0x0131 Software, 0x010E ImageDescription, 0x9286 UserComment, 0x9C9C XPComment)
+    try:
+        exif = pil_img.getexif()
+        for tag_id in (0x0131, 0x010E, 0x9286, 0x9C9C):
+            val = exif.get(tag_id)
+            if val:
+                raw_v = val.decode("utf-8", errors="ignore") if isinstance(val, bytes) else str(val)
+                text_candidates.append(raw_v)
+    except Exception:
+        pass
+
+    joined = " ".join(text_candidates)
+    if "Steps:" in joined and ("Sampler:" in joined or "CFG scale:" in joined):
+        return True, "Stable Diffusion EXIF Parameters"
+
+    joined_low = joined.lower()
+    for marker, label in _KNOWN_AI_GENERATORS:
+        if marker in joined_low:
+            return True, f"{label} (Embedded Metadata)"
+
+    return False, None
+
+
 def verify_manifest_or_recover(image_bytes: bytes, db: Session, filename: str = "") -> Path1C2paEvidence:
     """Read and verify C2PA JUMBF first; if stripped or corrupted, extract TrustMark and recover via registry.
 
@@ -733,12 +897,6 @@ def verify_manifest_or_recover(image_bytes: bytes, db: Session, filename: str = 
         evidence.cert_chain_valid = chain_ok
         evidence.cert_issuer = issuer
         evidence.cert_subject = subject
-        evidence.signer_role = role
-
-        if chain_ok:
-            notes.append(f"Rantai sertifikat X.509 tepercaya terhadap Root CA ({settings.psre_mode}); peran={role}.")
-        else:
-            notes.append("Rantai sertifikat X.509 penanda tangan TIDAK tepercaya atau gagal validasi Root CA.")
 
         # Inspect assertions inside active manifest
         assertions = active_manifest.get("assertions", []) or []
@@ -747,26 +905,32 @@ def verify_manifest_or_recover(image_bytes: bytes, db: Session, filename: str = 
             lbl = str(item.get("label", ""))
             assertion_map[lbl] = item.get("data", {}) or {}
 
-        # Determine trainedAlgorithmicMedia from c2pa.actions / c2pa.actions.v2 and sovereign.provenance
-        trained_ai: bool | None = None
-        for lbl, data in assertion_map.items():
-            if lbl.startswith("c2pa.actions"):
-                for act in data.get("actions", []) or []:
-                    dst = str(act.get("digitalSourceType", ""))
-                    if "trainedAlgorithmicMedia" in dst:
-                        trained_ai = True
-                    elif "digitalCapture" in dst and trained_ai is None:
-                        trained_ai = False
-
-        sov_prov = assertion_map.get("sovereign.provenance", {})
-        if "trainedAlgorithmicMedia" in sov_prov:
-            trained_ai = bool(sov_prov["trainedAlgorithmicMedia"])
-        if role == "AI_PROVIDER":
-            trained_ai = True
+        # Determine trainedAlgorithmicMedia across C2PA v1/v2 actions, ingredients, and generator info
+        trained_ai = _detect_ai_from_manifest_store(
+            manifest_store=manifest_store,
+            active_manifest=active_manifest,
+            assertion_map=assertion_map,
+            role=role,
+            sig_info=sig_info,
+        )
         evidence.trained_algorithmic_media = trained_ai
 
-        # Verify Local TSA timestamp assertion
+        if not chain_ok and sig_and_hash_ok and (issuer or subject):
+            role = "EXTERNAL_AI_PROVIDER" if trained_ai is True else "EXTERNAL_SIGNER"
+        evidence.signer_role = role
+
+        if chain_ok:
+            notes.append(f"Rantai sertifikat X.509 tepercaya terhadap Root CA ({settings.psre_mode}); peran={role}.")
+        elif sig_and_hash_ok and (issuer or subject):
+            notes.append(
+                f"Tanda tangan C2PA utuh dari penerbit eksternal ({issuer or subject}); berada di luar Root CA {settings.psre_mode}."
+            )
+        else:
+            notes.append("Rantai sertifikat X.509 penanda tangan TIDAK tepercaya atau gagal validasi Root CA.")
+
+        # Verify Local TSA timestamp assertion OR standard C2PA RFC 3161 COSE timestamp
         tsa_data = assertion_map.get("sovereign.tsa.timestamp")
+        cose_ts = sig_info.get("time")
         if isinstance(tsa_data, dict) and tsa_data:
             tsa_ok, ts_val = verify_local_tsa_token(tsa_data)
             evidence.tsa_valid = tsa_ok
@@ -775,6 +939,14 @@ def verify_manifest_or_recover(image_bytes: bytes, db: Session, filename: str = 
                 notes.append(f"Stempel waktu TSA terverifikasi ({settings.tsa_mode}): {ts_val}.")
             else:
                 notes.append("Stempel waktu TSA gagal verifikasi kriptografis.")
+        elif "timeStamp.validated" in success_codes or "timeStamp.trusted" in success_codes:
+            evidence.tsa_valid = True
+            evidence.tsa_timestamp = str(cose_ts or "RFC3161-COSE-Verified")
+            notes.append(f"Stempel waktu C2PA RFC 3161 COSE terverifikasi: {evidence.tsa_timestamp}.")
+        elif cose_ts:
+            evidence.tsa_valid = False
+            evidence.tsa_timestamp = str(cose_ts)
+            notes.append(f"Stempel waktu tanda tangan tercatat ({cose_ts}), tanpa validasi Root TSA.")
         else:
             notes.append("Assertion stempel waktu TSA tidak ditemukan di manifes.")
 
@@ -853,7 +1025,22 @@ def verify_manifest_or_recover(image_bytes: bytes, db: Session, filename: str = 
         else:
             notes.append("Sinyal watermark terdeteksi tetapi tidak terdaftar di Registri Soft-Binding Nasional.")
     elif not evidence.jumbf_present:
-        notes.append("Tidak ditemukan manifes C2PA JUMBF maupun sinyal soft-binding TrustMark.")
+        ai_meta_found, ai_meta_source = _inspect_embedded_ai_metadata(image_bytes)
+        if ai_meta_found:
+            evidence.trained_algorithmic_media = True
+            evidence.signer_role = "EMBEDDED_AI_METADATA"
+            evidence.cert_issuer = ai_meta_source
+            evidence.manifest_summary = {
+                "detected_via": "Embedded EXIF/XMP/PNG AI Provenance",
+                "ai_metadata_source": ai_meta_source,
+                "trainedAlgorithmicMedia": True,
+                "cawg_identity_valid": False,
+            }
+            notes.append(
+                f"Metadata internal berkas ({ai_meta_source}) mendeklarasikan konten hasil AI generatif tanpa izin ZKP."
+            )
+        else:
+            notes.append("Tidak ditemukan manifes C2PA JUMBF maupun sinyal soft-binding TrustMark.")
 
     evidence.verification_notes = notes
     evidence.path1_latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)

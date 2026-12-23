@@ -28,6 +28,7 @@ frontend/.next/
 frontend/out/
 *.tsbuildinfo
 
-# Local runtime uploads / scratch
+# Local runtime uploads / scratch / cached ML weights
 backend/data/
+backend/.model_cache/
 *.log

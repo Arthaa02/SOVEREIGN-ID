@@ -273,10 +273,22 @@ function SamanDashboardInner() {
                       >
                         {c.takedown_status}
                       </span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-red-700">
-                        <Clock className="h-3 w-3" />
-                        SLA {c.sla_hours}j · {cd.text}
-                      </span>
+                      {c.takedown_status === "TAKEN_DOWN" ? (
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-slate-600">
+                          <CheckCircle2 className="h-3 w-3 text-emerald-700" />
+                          SLA Selesai (Takedown)
+                        </span>
+                      ) : c.takedown_status === "RESTORED" ? (
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-emerald-700">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Selesai (Dipulihkan)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-red-700">
+                          <Clock className="h-3 w-3" />
+                          SLA {c.sla_hours}j · {cd.text}
+                        </span>
+                      )}
                     </div>
 
                     <p className="mt-2 truncate text-xs font-bold text-slate-900">
@@ -313,7 +325,11 @@ function SamanDashboardInner() {
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     {selectedCase.status_color && (
-                      <StatusBadge color={selectedCase.status_color} compact />
+                      <StatusBadge
+                        color={selectedCase.status_color}
+                        quarantined={selectedCase.takedown_status !== "RESTORED"}
+                        compact
+                      />
                     )}
                     <span
                       className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold ${statusPillClasses(
@@ -338,19 +354,37 @@ function SamanDashboardInner() {
                   </p>
                 </div>
 
-                {/* Live SLA Countdown Card */}
-                <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-right">
-                  <div className="flex items-center justify-end gap-1.5 text-[10px] font-bold uppercase tracking-wider text-red-800">
-                    <Clock className="h-3.5 w-3.5" />
-                    Countdown SLA ({selectedCase.sla_hours} Jam)
+                {/* Live SLA Countdown / Resolution Status Card */}
+                {selectedCase.takedown_status === "TAKEN_DOWN" ||
+                selectedCase.takedown_status === "RESTORED" ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-right">
+                    <div className="flex items-center justify-end gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Status SLA ({selectedCase.sla_hours} Jam)
+                    </div>
+                    <p className="mt-0.5 font-mono text-base font-extrabold text-emerald-800">
+                      {selectedCase.takedown_status === "TAKEN_DOWN"
+                        ? "SELESAI · TAKEN DOWN"
+                        : "SELESAI · RESTORED"}
+                    </p>
+                    <p className="font-mono text-[10px] text-emerald-800/80">
+                      Batas awal: {new Date(selectedCase.sla_deadline).toLocaleString("id-ID")}
+                    </p>
                   </div>
-                  <p className="mt-0.5 font-mono text-xl font-extrabold text-red-700">
-                    {slaCountdown?.text}
-                  </p>
-                  <p className="font-mono text-[10px] text-red-800/80">
-                    Batas: {new Date(selectedCase.sla_deadline).toLocaleString("id-ID")}
-                  </p>
-                </div>
+                ) : (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-right">
+                    <div className="flex items-center justify-end gap-1.5 text-[10px] font-bold uppercase tracking-wider text-red-800">
+                      <Clock className="h-3.5 w-3.5" />
+                      Countdown SLA ({selectedCase.sla_hours} Jam)
+                    </div>
+                    <p className="mt-0.5 font-mono text-xl font-extrabold text-red-700">
+                      {slaCountdown?.text}
+                    </p>
+                    <p className="font-mono text-[10px] text-red-800/80">
+                      Batas: {new Date(selectedCase.sla_deadline).toLocaleString("id-ID")}
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Tabs + Primary Rapid-Takedown CTA */}
@@ -411,7 +445,7 @@ function SamanDashboardInner() {
                         </span>
                       </div>
                       <dl className="space-y-1.5 text-xs">
-                        <div className="flex justify-between">
+                        <div className="flex justify-between gap-2">
                           <dt className="text-slate-600">JUMBF C2PA</dt>
                           <dd className="font-mono font-semibold text-slate-900">
                             {selectedCase.path1_c2pa_json?.jumbf_present
@@ -419,10 +453,30 @@ function SamanDashboardInner() {
                               : "Terlucuti / Absen"}
                           </dd>
                         </div>
-                        <div className="flex justify-between">
+                        {(selectedCase.path1_c2pa_json?.cert_issuer ||
+                          selectedCase.path1_c2pa_json?.cert_subject) && (
+                          <div className="flex justify-between gap-2">
+                            <dt className="text-slate-600">Penerbit</dt>
+                            <dd className="truncate font-mono font-semibold text-sky-900">
+                              {selectedCase.path1_c2pa_json?.cert_issuer ??
+                                selectedCase.path1_c2pa_json?.cert_subject}
+                            </dd>
+                          </div>
+                        )}
+                        <div className="flex justify-between gap-2">
                           <dt className="text-slate-600">trainedAlgorithmicMedia</dt>
-                          <dd className="font-mono font-bold text-red-700">
-                            {String(selectedCase.path1_c2pa_json?.trained_algorithmic_media)}
+                          <dd
+                            className={`font-mono font-bold ${
+                              selectedCase.path1_c2pa_json?.trained_algorithmic_media === true
+                                ? "text-red-700"
+                                : "text-slate-600"
+                            }`}
+                          >
+                            {selectedCase.path1_c2pa_json?.trained_algorithmic_media === true
+                              ? "TRUE (Konten AI)"
+                              : selectedCase.path1_c2pa_json?.trained_algorithmic_media === false
+                                ? "FALSE (Organik)"
+                                : "N/A (Non-C2PA)"}
                           </dd>
                         </div>
                         <div className="flex justify-between">
@@ -495,7 +549,7 @@ function SamanDashboardInner() {
                           </dd>
                         </div>
                         <div className="flex justify-between">
-                          <dt className="text-slate-600">Noise / PyTorch SRM</dt>
+                          <dt className="text-slate-600">Noise / Neural SwinV2+SRM</dt>
                           <dd className="font-mono font-semibold text-slate-900">
                             {(
                               (selectedCase.path2_forensics_json?.noise_residual_anomaly ?? 0) * 100
@@ -701,18 +755,20 @@ function SamanDashboardInner() {
                       <div className="flex flex-wrap gap-3">
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || selectedCase.takedown_status === "RESTORED"}
                           onClick={() => void handleResolveCounterNotice("RESTORE")}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-40"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <ShieldCheck className="h-3.5 w-3.5" />
-                          Pulihkan Konten &amp; Cabut Blokir Hash (RESTORE)
+                          {selectedCase.takedown_status === "RESTORED"
+                            ? "Konten Telah Dipulihkan (RESTORED)"
+                            : "Pulihkan Konten & Cabut Blokir Hash (RESTORE)"}
                         </button>
                         <button
                           type="button"
-                          disabled={busy}
+                          disabled={busy || selectedCase.takedown_status === "TAKEN_DOWN"}
                           onClick={() => void handleResolveCounterNotice("UPHOLD_TAKEDOWN")}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 px-4 py-2 text-xs font-bold text-red-900 transition hover:bg-red-100 disabled:opacity-40"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 px-4 py-2 text-xs font-bold text-red-900 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           <ShieldAlert className="h-3.5 w-3.5 text-red-700" />
                           Tolak Keberatan &amp; Pertahankan Takedown

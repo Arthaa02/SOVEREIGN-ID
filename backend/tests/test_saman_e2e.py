@@ -423,6 +423,55 @@ def test_whatsapp_style_jpeg_recompression_stays_yellow_not_false_red(test_clien
     assert resp.json()["quarantined"] is False
 
 
+def test_png_format_neutralization_and_embedded_ai_metadata_e2e(test_client) -> None:
+    """Verify lossless PNG natural images stay YELLOW (no PNG-bias false RED), SwinV2 ONNX telemetry is present,
+    and PNG files carrying embedded generative AI parameters are quarantined as RED via Path 1.
+    """
+    from PIL import PngImagePlugin
+
+    client, _ = test_client
+    raw = _make_natural_image(808)
+    pil_nat = Image.open(io.BytesIO(raw)).convert("RGB")
+
+    # 1. Plain lossless PNG of natural portrait -> must stay YELLOW (< 0.50), NEVER false-positive RED
+    plain_png_buf = io.BytesIO()
+    pil_nat.save(plain_png_buf, format="PNG")
+    plain_png_bytes = plain_png_buf.getvalue()
+
+    f_png = analyze_signal_forensics(plain_png_bytes)
+    assert f_png.forensic_fake_score < 0.50, f"PNG natural image false-triggered: {f_png.forensic_fake_score}"
+    assert "swinv2_calibrated_ai_prob" in f_png.spectral_bands
+
+    r_plain = client.post(
+        "/api/pse/upload",
+        data={"uploader_handle": "@screenshot_kamera"},
+        files={"file": ("screen_capture.png", plain_png_bytes, "image/png")},
+    )
+    assert r_plain.status_code == 200
+    assert r_plain.json()["status_color"] == "YELLOW"
+
+    # 2. PNG with embedded Stable Diffusion generation parameters (neutral filename) -> RED + MK 311 case
+    pnginfo = PngImagePlugin.PngInfo()
+    pnginfo.add_text(
+        "parameters",
+        "photorealistic studio selfie\nNegative prompt: blurry\nSteps: 28, Sampler: DPM++ 2M Karras, CFG scale: 7.0, Model: flux1-dev",
+    )
+    ai_png_buf = io.BytesIO()
+    pil_nat.save(ai_png_buf, format="PNG", pnginfo=pnginfo)
+
+    r_ai = client.post(
+        "/api/pse/upload",
+        data={"uploader_handle": "@ai_tanpa_c2pa"},
+        files={"file": ("IMG_20261223.png", ai_png_buf.getvalue(), "image/png")},
+    )
+    assert r_ai.status_code == 200
+    d_ai = r_ai.json()
+    assert d_ai["status_color"] == "RED"
+    assert d_ai["quarantined"] is True
+    assert d_ai["auto_takedown_case_id"] is not None
+    assert d_ai["path1_c2pa_json"]["trained_algorithmic_media"] is True
+
+
 def test_victim_zkp_report_on_yellow_media(test_client) -> None:
     """Citizen enrolls in Vault, generates Schnorr ZKP token, and files a verified VICTIM_ZKP report on YELLOW media."""
     client, _ = test_client

@@ -1,4 +1,4 @@
-"""Path 2: Independent Signal Forensics Engine (FFT, DCT, SRM PyTorch Residuals, Noise & ELA).
+"""Path 2: Independent Signal & Neural Forensics Engine (SwinV2 ONNX + FFT, DCT, SRM, Noise & ELA).
 
 Strictly obeys Antigravity Coding Rules:
 - Rule 2: ZERO filename inspection or hardcoded logic; scores are computed solely from pixel/signal data.
@@ -7,15 +7,191 @@ Strictly obeys Antigravity Coding Rules:
 from __future__ import annotations
 
 import io
+import logging
+import os
+import threading
 import time
+from pathlib import Path
+from typing import Any
 
 import cv2
+import httpx
 import numpy as np
 import torch
 import torch.nn.functional as F
 from PIL import Image
 
+from app.config import BACKEND_DIR, get_settings
 from app.schemas.contracts import Path2ForensicsEvidence
+
+logger = logging.getLogger(__name__)
+
+# Pretrained SwinV2 AI-vs-Real visual classifier (Apache-2.0, UINT8 quantized ONNX)
+SWINV2_ONNX_URL = (
+    "https://huggingface.co/SoldadoXara/ai-image-detector-deploy-ONNX/resolve/main/onnx/model_uint8.onnx"
+)
+SWINV2_FILENAME = "swinv2_ai_detector_u8.onnx"
+SWINV2_MIN_BYTES = 185_000_000
+SWINV2_LOGIT_TEMPERATURE = 2.15
+
+_IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(3, 1, 1)
+_IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(3, 1, 1)
+
+_ORT_LOCK = threading.Lock()
+_ORT_SESSION: Any = None
+_ORT_INIT_ATTEMPTED = False
+
+
+def resolve_forensics_onnx_path() -> Path:
+    """Resolve local or container path for the pretrained SwinV2 ONNX weights."""
+    env_override = os.getenv("FORENSICS_ONNX_MODEL_PATH", "").strip()
+    if env_override:
+        return Path(env_override)
+    settings_path = get_settings().forensics_onnx_model_path.strip()
+    if settings_path:
+        return Path(settings_path)
+    container_opt = Path("/opt/forensics_models") / SWINV2_FILENAME
+    if container_opt.is_file() or Path("/opt/forensics_models").is_dir():
+        return container_opt
+    return BACKEND_DIR / ".model_cache" / SWINV2_FILENAME
+
+
+def ensure_forensics_onnx_model(target_path: Path | None = None, chunk_mb: int = 16) -> Path:
+    """Ensure the SwinV2 ONNX model exists on disk, downloading via resumable HTTP Range chunks if missing."""
+    dest = target_path or resolve_forensics_onnx_path()
+    if dest.is_file() and dest.stat().st_size >= SWINV2_MIN_BYTES:
+        return dest
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part_path = dest.with_suffix(".onnx.part")
+    chunk_size = chunk_mb * 1024 * 1024
+
+    logger.info("Downloading SwinV2 ONNX AI detector weights to %s ...", dest)
+    with httpx.Client(follow_redirects=True, timeout=45.0) as client:
+        probe = client.get(SWINV2_ONNX_URL, headers={"Range": "bytes=0-0"})
+        content_range = probe.headers.get("content-range", "")
+        if probe.status_code == 206 and "/" in content_range:
+            total = int(content_range.split("/")[-1])
+            final_url = str(probe.url)
+            pos = part_path.stat().st_size if part_path.is_file() else 0
+            if pos > total:
+                pos = 0
+            mode = "ab" if pos > 0 else "wb"
+            with open(part_path, mode) as fh:
+                while pos < total:
+                    end = min(pos + chunk_size - 1, total - 1)
+                    resp = client.get(final_url, headers={"Range": f"bytes={pos}-{end}"})
+                    resp.raise_for_status()
+                    fh.write(resp.content)
+                    fh.flush()
+                    pos += len(resp.content)
+        else:
+            with client.stream("GET", SWINV2_ONNX_URL) as resp:
+                resp.raise_for_status()
+                with open(part_path, "wb") as fh:
+                    for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                        fh.write(chunk)
+
+    if not part_path.is_file() or part_path.stat().st_size < SWINV2_MIN_BYTES:
+        raise RuntimeError(f"Downloaded SwinV2 ONNX file incomplete at {part_path}")
+
+    part_path.replace(dest)
+    logger.info("SwinV2 ONNX AI detector ready (%d bytes) at %s", dest.stat().st_size, dest)
+    return dest
+
+
+def _get_swinv2_session() -> Any:
+    """Thread-safe lazy loader for the ONNX Runtime CPU InferenceSession."""
+    global _ORT_SESSION, _ORT_INIT_ATTEMPTED
+    if _ORT_INIT_ATTEMPTED:
+        return _ORT_SESSION
+
+    with _ORT_LOCK:
+        if _ORT_INIT_ATTEMPTED:
+            return _ORT_SESSION
+        _ORT_INIT_ATTEMPTED = True
+        try:
+            import onnxruntime as ort
+
+            model_path = resolve_forensics_onnx_path()
+            if not (model_path.is_file() and model_path.stat().st_size >= SWINV2_MIN_BYTES):
+                if os.getenv("FORENSICS_AUTO_DOWNLOAD", "1").strip() == "0":
+                    logger.warning("SwinV2 ONNX model not found at %s (auto-download disabled).", model_path)
+                    return None
+                model_path = ensure_forensics_onnx_model(model_path)
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = max(1, int(os.getenv("ORT_INTRA_OP_THREADS", "2")))
+            opts.inter_op_num_threads = 1
+            opts.enable_cpu_mem_arena = False
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            _ORT_SESSION = ort.InferenceSession(
+                str(model_path),
+                sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
+            logger.info("Loaded SwinV2 ONNX forensic classifier from %s", model_path)
+        except Exception as exc:
+            logger.warning("Falling back to signal-only Path 2 forensics (SwinV2 ONNX unavailable: %s)", exc)
+            _ORT_SESSION = None
+        return _ORT_SESSION
+
+
+def _compute_swinv2_ai_probability(pil_image: Image.Image) -> tuple[float | None, float | None]:
+    """Evaluate pretrained SwinV2 AI-vs-Real probability using JPEG-normalized dual-view inference.
+
+    Why JPEG Q=68 normalization + Dual-View (Full + 60% Center Crop) + Temperature T=2.15:
+    - Defeats lossless-PNG format bias so uncompressed/PNG real camera photos never false-trigger RED.
+    - Dual-view preserves fine diffusion grain on 1024px+ images even after WhatsApp Q=65 recompression.
+    - Logit temperature T=2.15 calibrates decision confidence so RED (>=0.75) fires only on high-certainty
+      generative AI signatures while keeping ambiguous natural portraits safely in YELLOW (<0.75).
+    """
+    session = _get_swinv2_session()
+    if session is None:
+        return None, None
+
+    norm = pil_image.convert("RGB")
+    if max(norm.size) > 1080:
+        norm = norm.copy()
+        norm.thumbnail((1080, 1080), Image.Resampling.LANCZOS)
+
+    buf = io.BytesIO()
+    norm.save(buf, format="JPEG", quality=68, subsampling=2)
+    buf.seek(0)
+    norm_jpg = Image.open(buf).convert("RGB")
+
+    im_full = norm_jpg.resize((256, 256), Image.Resampling.BICUBIC)
+    views = [((np.asarray(im_full, dtype=np.float32) / 255.0).transpose(2, 0, 1) - _IMAGENET_MEAN) / _IMAGENET_STD]
+
+    w, h = norm_jpg.size
+    if w >= 384 and h >= 384:
+        cw, ch = int(w * 0.60), int(h * 0.60)
+        cx, cy = (w - cw) // 2, (h - ch) // 2
+        im_crop = norm_jpg.crop((cx, cy, cx + cw, cy + ch)).resize((256, 256), Image.Resampling.BICUBIC)
+        views.append(
+            ((np.asarray(im_crop, dtype=np.float32) / 255.0).transpose(2, 0, 1) - _IMAGENET_MEAN) / _IMAGENET_STD
+        )
+
+    batch = np.stack(views, axis=0)
+    input_name = session.get_inputs()[0].name
+    logits = np.asarray(session.run(None, {input_name: batch})[0], dtype=np.float64)
+
+    # Uncalibrated raw softmax probability (class 0 = 'artificial', class 1 = 'real')
+    raw_exp = np.exp(logits - np.max(logits, axis=1, keepdims=True))
+    raw_probs = raw_exp / np.sum(raw_exp, axis=1, keepdims=True)
+    raw_full = float(raw_probs[0, 0])
+    raw_crop = float(raw_probs[1, 0]) if len(views) > 1 else raw_full
+    raw_combined = 0.85 * max(raw_full, raw_crop) + 0.15 * min(raw_full, raw_crop)
+
+    # Temperature-calibrated probability (T = 2.15)
+    cal_logits = logits / SWINV2_LOGIT_TEMPERATURE
+    cal_exp = np.exp(cal_logits - np.max(cal_logits, axis=1, keepdims=True))
+    cal_probs = cal_exp / np.sum(cal_exp, axis=1, keepdims=True)
+    cal_full = float(cal_probs[0, 0])
+    cal_crop = float(cal_probs[1, 0]) if len(views) > 1 else cal_full
+    cal_combined = 0.85 * max(cal_full, cal_crop) + 0.15 * min(cal_full, cal_crop)
+
+    return _clamp01(cal_combined), _clamp01(raw_combined)
 
 
 # Classic Steganalysis Rich Model (SRM) 3x5x5 high-pass residual kernels used in image forensics
@@ -51,7 +227,6 @@ def _build_srm_kernels() -> torch.Tensor:
         dtype=np.float32,
     ) / 2.0
     kernels = np.stack([k1, k2, k3], axis=0)  # (3, 5, 5)
-    # Shape: (3, 1, 5, 5) for depthwise / grayscale convolution
     return torch.from_numpy(kernels).unsqueeze(1)
 
 
@@ -65,7 +240,6 @@ def _clamp01(value: float) -> float:
 def _compute_fft_spectral_metrics(gray: np.ndarray) -> tuple[float, dict[str, float], list[str]]:
     """Analyze 2D FFT radial power spectrum for GAN/Diffusion periodic peaks & unnatural roll-off."""
     notes: list[str] = []
-    # Standardize to 512x512 with Hann window to prevent edge leakage
     resized = cv2.resize(gray, (512, 512), interpolation=cv2.INTER_AREA).astype(np.float32)
     resized = resized - np.mean(resized)
     window = np.outer(np.hanning(512), np.hanning(512)).astype(np.float32)
@@ -82,23 +256,18 @@ def _compute_fft_spectral_metrics(gray: np.ndarray) -> tuple[float, dict[str, fl
     radial_cnt = np.bincount(radii.ravel(), minlength=max_r + 1)
     radial_profile = radial_sum[:max_r] / np.maximum(radial_cnt[:max_r], 1)
 
-    # Energy across low, mid, high frequency bands
     low_band = float(np.mean(radial_profile[4:32]))
     mid_band = float(np.mean(radial_profile[32:128]))
     high_band = float(np.mean(radial_profile[128:max_r]))
 
-    # 1. Detect narrowband spectral spikes (checkerboard / transposed-conv / upsampling grid artifacts)
-    # Compare radial profile against local smoothed baseline (moving average window=9)
     mid_high = radial_profile[20 : max_r - 4]
     kernel = np.ones(9, dtype=np.float64) / 9.0
     smooth = np.convolve(mid_high, kernel, mode="same")
     residual_spikes = mid_high[4:-4] - smooth[4:-4]
     spike_std = float(np.std(residual_spikes)) + 1e-6
     max_spike_z = float(np.max(residual_spikes) / spike_std) if residual_spikes.size > 0 else 0.0
-    # Count prominent spectral peaks (z > 3.2)
     prominent_peaks = int(np.sum(residual_spikes > max(0.35, 3.0 * spike_std)))
 
-    # 2. Measure 2D azimuthal grid periodicity on mid-high frequencies (strong in GAN/Diffusion upsamplers)
     ring_mask = (radii >= 24) & (radii <= 215)
     ring_vals = mag[ring_mask]
     ring_p999 = float(np.percentile(ring_vals, 99.9))
@@ -107,10 +276,6 @@ def _compute_fft_spectral_metrics(gray: np.ndarray) -> tuple[float, dict[str, fl
     peak_to_median = ring_p999 - ring_med
     max_to_median = ring_max - ring_med
 
-    # 3. Natural 1/f^alpha spectral roll-off check:
-    # Natural camera images exhibit positive decay (low_band > high_band, rolloff_ratio ~0.22..0.70).
-    # Flat/inverted spectra (rolloff_ratio < 0.16) indicate periodic synthetic/adversarial noise;
-    # ultra-steep drop (> 0.74) indicates neural over-smoothing / heavy regeneration blur.
     rolloff_ratio = (low_band - high_band) / max(low_band, 1e-5)
 
     spike_score = _clamp01((max_spike_z - 2.5) / 3.2)
@@ -128,7 +293,6 @@ def _compute_fft_spectral_metrics(gray: np.ndarray) -> tuple[float, dict[str, fl
         + 0.24 * slope_anom
         + 0.10 * peaks_bonus
     )
-    # Strong single-signature boost when both periodic spikes and non-1/f slope co-occur
     if flat_spectrum_anom >= 0.75 and (spike_score >= 0.35 or narrow_peak_score >= 0.50):
         fft_anomaly = max(fft_anomaly, _clamp01(0.65 + 0.35 * max(spike_score, narrow_peak_score)))
 
@@ -164,7 +328,6 @@ def _compute_dct_block_anomaly(gray: np.ndarray) -> tuple[float, list[str]]:
         return 0.25, notes
 
     crop = gray[:h8, :w8].astype(np.float32)
-    # Sample up to 64x64 grid of 8x8 blocks for fast CPU execution
     blocks = crop.reshape(h8 // 8, 8, w8 // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 8, 8)
     if len(blocks) > 1024:
         step = max(1, len(blocks) // 1024)
@@ -181,15 +344,13 @@ def _compute_dct_block_anomaly(gray: np.ndarray) -> tuple[float, list[str]]:
     high_mean = float(np.mean(high_ac_energy)) + 1e-5
     ac_ratio = high_mean / mid_mean
 
-    # Block boundary discontinuity (double compression / splicing / heavy recompression)
     row_bound = np.mean(np.abs(crop[7:-1:8, :] - crop[8::8, :]))
     row_inner = np.mean(np.abs(crop[3:-5:8, :] - crop[4:-4:8, :])) + 1e-5
     col_bound = np.mean(np.abs(crop[:, 7:-1:8] - crop[:, 8::8]))
     col_inner = np.mean(np.abs(crop[:, 3:-5:8] - crop[:, 4:-4:8])) + 1e-5
     blocking_index = float(0.5 * ((row_bound / row_inner) + (col_bound / col_inner)))
 
-    # Abnormal AC ratio: calibrated so routine messaging JPEG recompression (WhatsApp/Telegram Q=65-75,
-    # which typically yields ac_ratio ~0.05..0.12 and blocking_index ~1.4..1.9) does not false-trigger.
+    # Calibrated so routine messaging JPEG recompression (WhatsApp/Telegram Q=65-75) never false-triggers
     ac_low_anom = _clamp01((0.055 - ac_ratio) / 0.045)
     ac_high_anom = _clamp01((ac_ratio - 0.80) / 0.35)
     block_anom = _clamp01((blocking_index - 1.75) / 1.15)
@@ -207,21 +368,17 @@ def _compute_noise_and_srm_metrics(rgb: np.ndarray) -> tuple[float, float, list[
     notes: list[str] = []
     resized = cv2.resize(rgb, (256, 256), interpolation=cv2.INTER_AREA).astype(np.float32) / 255.0
 
-    # 1. PyTorch SRM convolutional residual maps per RGB channel
     with torch.no_grad():
-        tensor = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0)  # (1, 3, 256, 256)
+        tensor = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0)
         residuals_per_ch = []
         for c in range(3):
             ch_t = tensor[:, c : c + 1, :, :]
-            res_c = F.conv2d(ch_t, _SRM_KERNELS, padding=2)  # (1, 3, 256, 256)
+            res_c = F.conv2d(ch_t, _SRM_KERNELS, padding=2)
             residuals_per_ch.append(res_c)
-        srm_stack = torch.cat(residuals_per_ch, dim=1).squeeze(0).numpy()  # (9, 256, 256)
+        srm_stack = torch.cat(residuals_per_ch, dim=1).squeeze(0).numpy()
 
-    # Energy map across all 9 SRM residual channels
     srm_energy = np.mean(np.abs(srm_stack), axis=0)
 
-    # 2. Spatial noise inconsistency: compare inner face/subject region vs outer border region
-    # Face-swap / inpainted deepfakes often exhibit sharply different noise floor between center and periphery
     center = srm_energy[64:192, 64:192]
     border_mask = np.ones_like(srm_energy, dtype=bool)
     border_mask[48:208, 48:208] = False
@@ -231,28 +388,23 @@ def _compute_noise_and_srm_metrics(rgb: np.ndarray) -> tuple[float, float, list[
     border_std = float(np.std(border)) + 1e-6
     spatial_ratio = max(center_std / border_std, border_std / center_std)
 
-    # 3. Also inspect patch-level noise variance uniformity across 8x8 grid of 32x32 tiles
     tile_stds = []
     for r in range(0, 256, 32):
         for c in range(0, 256, 32):
             tile_stds.append(float(np.std(srm_energy[r : r + 32, c : c + 32])))
     tile_cv = float(np.std(tile_stds) / (np.mean(tile_stds) + 1e-6))
 
-    # 4. Overall noise floor: ultra-smooth synthetic images have near-zero SRM residual mean
     global_srm_mean = float(np.mean(srm_energy))
     oversmooth_score = _clamp01((0.0085 - global_srm_mean) / 0.0065)
 
-    # 5. Cross-channel RGB residual correlation (real camera demosaicing vs synthetic independent/decorrelated artifacts)
     r_res = srm_stack[0].ravel()
     g_res = srm_stack[3].ravel()
     b_res = srm_stack[6].ravel()
     corr_rg = float(np.corrcoef(r_res, g_res)[0, 1]) if np.std(r_res) > 1e-7 and np.std(g_res) > 1e-7 else 1.0
     corr_gb = float(np.corrcoef(g_res, b_res)[0, 1]) if np.std(g_res) > 1e-7 and np.std(b_res) > 1e-7 else 1.0
     mean_rgb_corr = 0.5 * (abs(corr_rg) + abs(corr_gb))
-    # Very low inter-channel correlation (< 0.50) indicates non-Bayer synthetic generation or heavy channel tampering
     rgb_decorr_score = _clamp01((0.58 - mean_rgb_corr) / 0.45)
 
-    # 6. Residual kurtosis (synthetic periodic grids / spliced edges push SRM kurtosis abnormally high)
     flat = srm_stack[0].ravel()
     std_f = float(np.std(flat)) + 1e-6
     kurt = float(np.mean(((flat - np.mean(flat)) / std_f) ** 4))
@@ -262,9 +414,7 @@ def _compute_noise_and_srm_metrics(rgb: np.ndarray) -> tuple[float, float, list[
     tile_anom = _clamp01((tile_cv - 0.68) / 0.75)
 
     noise_residual_anomaly = _clamp01(0.45 * spatial_anom + 0.30 * tile_anom + 0.25 * oversmooth_score)
-    neural_artifact_score = _clamp01(0.55 * rgb_decorr_score + 0.25 * oversmooth_score + 0.20 * kurt_anom)
-    if rgb_decorr_score >= 0.75:
-        neural_artifact_score = max(neural_artifact_score, rgb_decorr_score)
+    srm_artifact_score = _clamp01(0.55 * rgb_decorr_score + 0.25 * oversmooth_score + 0.20 * kurt_anom)
 
     if spatial_anom > 0.45:
         notes.append(f"Inkonsistensi noise spasial pusat-vs-tepi (rasio={spatial_ratio:.2f}).")
@@ -273,7 +423,7 @@ def _compute_noise_and_srm_metrics(rgb: np.ndarray) -> tuple[float, float, list[
     if oversmooth_score > 0.5:
         notes.append(f"Permukaan terdeteksi terlalu halus / indikasi sintesis neural (srm={global_srm_mean:.4f}).")
 
-    return noise_residual_anomaly, neural_artifact_score, notes
+    return noise_residual_anomaly, srm_artifact_score, notes
 
 
 def _compute_ela_anomaly(pil_image: Image.Image) -> tuple[float, list[str]]:
@@ -288,7 +438,6 @@ def _compute_ela_anomaly(pil_image: Image.Image) -> tuple[float, list[str]]:
     diff = np.abs(np.asarray(rgb, dtype=np.float32) - np.asarray(recomp, dtype=np.float32))
     diff_gray = np.mean(diff, axis=2)
 
-    # Compute block-wise ELA energy dispersion (splicing/face-swap creates localized high ELA patches)
     resized = cv2.resize(diff_gray, (256, 256), interpolation=cv2.INTER_AREA)
     patch_means = [
         float(np.mean(resized[r : r + 32, c : c + 32]))
@@ -299,7 +448,6 @@ def _compute_ela_anomaly(pil_image: Image.Image) -> tuple[float, list[str]]:
     ela_p95 = float(np.percentile(patch_means, 95))
     ela_ratio = ela_p95 / ela_mean
 
-    # Very high localized ELA ratio indicates localized manipulation/splicing
     ela_anomaly = _clamp01((ela_ratio - 1.9) / 2.2)
     if ela_anomaly > 0.45:
         notes.append(f"Anomali Error Level Analysis lokal terdeteksi (p95/mean={ela_ratio:.2f}).")
@@ -307,7 +455,7 @@ def _compute_ela_anomaly(pil_image: Image.Image) -> tuple[float, list[str]]:
 
 
 def analyze_signal_forensics(image_bytes: bytes) -> Path2ForensicsEvidence:
-    """Execute full Path 2 signal-level forensic analysis purely from image bytes.
+    """Execute full Path 2 pixel/signal + neural forensic analysis purely from image bytes.
 
     CPU-bound function intended to be invoked inside `asyncio.to_thread(...)`
     in parallel with Path 1 (C2PA + Soft-Binding Recovery).
@@ -320,32 +468,47 @@ def analyze_signal_forensics(image_bytes: bytes) -> Path2ForensicsEvidence:
 
     fft_anom, spectral_bands, fft_notes = _compute_fft_spectral_metrics(gray)
     dct_anom, dct_notes = _compute_dct_block_anomaly(gray)
-    noise_anom, neural_score, srm_notes = _compute_noise_and_srm_metrics(rgb)
+    noise_anom, srm_score, srm_notes = _compute_noise_and_srm_metrics(rgb)
     ela_anom, ela_notes = _compute_ela_anomaly(pil_img)
+    swin_cal_prob, swin_raw_prob = _compute_swinv2_ai_probability(pil_img)
 
-    # Weighted aggregation: JPEG compression cues (DCT/ELA) are supporting evidence only,
-    # because messaging apps (WhatsApp, Telegram, Instagram) aggressively recompress genuine photos.
-    # Only non-compression synthetic cues (FFT spectral anomalies, spatial noise mismatch,
-    # PyTorch SRM Bayer decorrelation) may elevate a score into the high-confidence RED zone (>= 0.75).
-    weighted = (
+    # 1. Physical signal forensics baseline (FFT periodicity, spatial noise mismatch, SRM Bayer residuals, DCT/ELA)
+    weighted_signal = (
         0.36 * fft_anom
         + 0.10 * dct_anom
         + 0.24 * noise_anom
-        + 0.22 * neural_score
+        + 0.22 * srm_score
         + 0.08 * ela_anom
     )
-    synthetic_cues = [fft_anom, noise_anom, neural_score]
-    top_two_synth = float(np.mean(sorted(synthetic_cues, reverse=True)[:2]))
-    # Only hard spectral periodicity (FFT) or severe Bayer RGB decorrelation (SRM)
-    # may solo-override into RED; optical bokeh / smartphone denoise (`noise_anom`)
-    # and JPEG recompression (`dct_anom` / `ela_anom`) require multi-cue corroboration.
-    hard_synth_cue = max(fft_anom, neural_score)
+    top_two_synth = float(np.mean(sorted([fft_anom, noise_anom, srm_score], reverse=True)[:2]))
+    signal_score = _clamp01(0.60 * weighted_signal + 0.40 * top_two_synth)
+    # Require severe FFT spectral periodicity (or corroborated FFT + SRM/spatial noise) for signal-only RED override
+    if fft_anom >= 0.82 or (fft_anom >= 0.68 and max(srm_score, noise_anom) >= 0.55):
+        signal_score = _clamp01(max(signal_score, 0.92 * max(fft_anom, top_two_synth)))
 
-    base_score = _clamp01(0.60 * weighted + 0.40 * top_two_synth)
-    if hard_synth_cue >= 0.82:
-        forensic_fake_score = _clamp01(max(base_score, 0.90 * hard_synth_cue))
+    # 2. Fuse Pretrained SwinV2 Neural AI Detector (when loaded) with physical signal forensics
+    neural_notes: list[str] = []
+    if swin_cal_prob is not None and swin_raw_prob is not None:
+        spectral_bands["swinv2_calibrated_ai_prob"] = round(swin_cal_prob, 4)
+        spectral_bands["swinv2_raw_ai_prob"] = round(swin_raw_prob, 4)
+        neural_score = _clamp01(max(swin_cal_prob, 0.65 * srm_score + 0.35 * swin_cal_prob))
+        forensic_fake_score = _clamp01(max(signal_score, 0.93 * swin_cal_prob + 0.07 * signal_score))
+        if swin_cal_prob >= 0.72:
+            neural_notes.append(
+                f"Detektor neural SwinV2 mengidentifikasi pola visual AI generatif tingkat tinggi "
+                f"(calibrated={swin_cal_prob:.3f}, raw={swin_raw_prob:.3f})."
+            )
+        elif swin_cal_prob >= 0.48:
+            neural_notes.append(
+                f"Detektor neural SwinV2 mendeteksi indikasi moderat fitur sintetis "
+                f"(calibrated={swin_cal_prob:.3f}, raw={swin_raw_prob:.3f})."
+            )
     else:
-        forensic_fake_score = base_score
+        neural_score = srm_score
+        if max(fft_anom, srm_score) >= 0.82:
+            forensic_fake_score = _clamp01(max(signal_score, 0.90 * max(fft_anom, srm_score)))
+        else:
+            forensic_fake_score = signal_score
 
     regeneration_attack_suspected = bool(
         (fft_anom >= 0.65 and (noise_anom >= 0.45 or neural_score >= 0.45 or dct_anom >= 0.55))
@@ -353,10 +516,10 @@ def analyze_signal_forensics(image_bytes: bytes) -> Path2ForensicsEvidence:
         or forensic_fake_score >= 0.75
     )
 
-    notes = fft_notes + dct_notes + srm_notes + ela_notes
+    notes = neural_notes + fft_notes + dct_notes + srm_notes + ela_notes
     if not notes:
         notes.append(
-            "Distribusi spektral FFT, blok DCT, residu SRM, dan ELA konsisten dengan citra kamera alami."
+            "Detektor neural SwinV2 serta distribusi spektral FFT, blok DCT, residu SRM, dan ELA konsisten dengan citra kamera alami."
         )
 
     latency_ms = (time.perf_counter() - t0) * 1000.0

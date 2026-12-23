@@ -41,6 +41,37 @@ function formatRemaining(isoDate: string): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+async function normalizeFacePhotoSize(file: File): Promise<File> {
+  if (file.size <= 3.8 * 1024 * 1024) return file;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Gagal membaca foto wajah."));
+      el.src = objectUrl;
+    });
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Gagal menyesuaikan ukuran foto."))),
+        "image/jpeg",
+        0.92
+      );
+    });
+    return new File([blob], file.name, { type: "image/jpeg" });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export default function VaultPage() {
   const [identities, setIdentities] = useState<VaultIdentitySummary[]>([]);
   const [selectedDid, setSelectedDid] = useState<string>("");
@@ -146,9 +177,10 @@ export default function VaultPage() {
     setEnrolling(true);
     setFeedback(null);
     try {
-      const res = await enrollIdentity(displayAlias, enrollFile);
+      const safeFile = await normalizeFacePhotoSize(enrollFile);
+      const res = await enrollIdentity(displayAlias, safeFile);
       setSelectedDid(res.did);
-      setVerifyFile(enrollFile);
+      setVerifyFile(safeFile);
       setFeedback({
         type: "ok",
         text: `Enrolmen berhasil! DID ${res.did} aktif. Foto mentah & embedding 512-d telah dihapus dari RAM.`,
@@ -174,7 +206,8 @@ export default function VaultPage() {
     setGeneratingToken(true);
     setFeedback(null);
     try {
-      const tok = await createConsentToken(selectedIdentity.did, scope, verifyFile);
+      const safeVerify = await normalizeFacePhotoSize(verifyFile);
+      const tok = await createConsentToken(selectedIdentity.did, scope, safeVerify);
       setLatestToken(tok);
       setReportTokenId(tok.token_id);
       setFeedback({

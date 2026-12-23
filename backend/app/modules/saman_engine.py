@@ -115,6 +115,13 @@ def evaluate_three_color_matrix(
             f"Metadata JUMBF terlucuti, tetapi berhasil dipulihkan via Soft-Binding TrustMark ({path1.recovered_manifest_id}) sebagai konten AI tanpa otorisasi ZKP.",
         )
 
+    # (c2) Non-C2PA embedded file metadata (XMP IPTC DigitalSourceType / SD / ComfyUI / Midjourney tags) declares unauthorized AI
+    if path1.trained_algorithmic_media is True and not path1.cawg_identity_valid:
+        return (
+            AuditStatusColor.RED,
+            f"Jalur 1 mendeteksi deklarasi metadata AI generatif internal ({path1.cert_issuer or 'Embedded AI Tag'}) tanpa otorisasi ZKP yang sah.",
+        )
+
     # (d) Path 2 Signal Forensics detects forensic_fake_score >= 0.75 (incl. regeneration attack)
     if path2.forensic_fake_score >= settings.forensic_red_threshold:
         return (
@@ -149,6 +156,12 @@ def evaluate_three_color_matrix(
             "Konten sintetis AI memiliki otorisasi ZKP cawg.identity valid, namun bukan tangkapan organik sehingga diklasifikasikan Kuning (perlu transparansi kontekstual).",
         )
 
+    if path1.jumbf_present and not path1.jumbf_signature_valid:
+        return (
+            AuditStatusColor.YELLOW,
+            f"Zero-Trust: manifes C2PA ditemukan tetapi integritas tanda tangan/hash piksel rusak (indikasi suntingan pasca-tangkapan), skor Jalur 2 ({path2.forensic_fake_score:.2f} < {settings.forensic_red_threshold:.2f}).",
+        )
+
     return (
         AuditStatusColor.YELLOW,
         f"Zero-Trust: tidak ditemukan manifes C2PA perangkat organik yang valid/utuh dan skor Jalur 2 berada di zona ragu ({path2.forensic_fake_score:.2f} < {settings.forensic_red_threshold:.2f}).",
@@ -180,10 +193,10 @@ def build_mk311_notice(
     )
     p2_summary = (
         f"Skor Forensik Sinyal={p2.get('forensic_fake_score', 0.0):.4f} "
-        f"(FFT={p2.get('fft_high_freq_anomaly', 0.0):.3f}, "
+        f"(NeuralSwinV2+SRM={p2.get('neural_artifact_score', 0.0):.3f}, "
+        f"FFT={p2.get('fft_high_freq_anomaly', 0.0):.3f}, "
         f"DCT={p2.get('dct_block_anomaly', 0.0):.3f}, "
         f"Noise={p2.get('noise_residual_anomaly', 0.0):.3f}, "
-        f"SRM={p2.get('neural_artifact_score', 0.0):.3f}, "
         f"Latensi={p2.get('path2_latency_ms', 0.0)} ms)."
     )
 

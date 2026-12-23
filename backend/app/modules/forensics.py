@@ -496,8 +496,12 @@ def analyze_signal_forensics(image_bytes: bytes) -> Path2ForensicsEvidence:
     if swin_cal_prob is not None and swin_raw_prob is not None:
         spectral_bands["swinv2_calibrated_ai_prob"] = round(swin_cal_prob, 4)
         spectral_bands["swinv2_raw_ai_prob"] = round(swin_raw_prob, 4)
-        neural_score = _clamp01(max(swin_cal_prob, 0.65 * srm_score + 0.35 * swin_cal_prob))
-        forensic_fake_score = _clamp01(max(signal_score, 0.93 * swin_cal_prob + 0.07 * signal_score))
+        # Dampen single-cue portrait bokeh / plain-backdrop noise scores when both SwinV2 and FFT confirm natural optics
+        effective_signal = (
+            signal_score * (0.55 + 0.45 * swin_cal_prob) if fft_anom < 0.65 else signal_score
+        )
+        neural_score = _clamp01(max(swin_cal_prob, (0.55 * srm_score * (0.40 + 0.60 * swin_cal_prob)) + 0.35 * swin_cal_prob))
+        forensic_fake_score = _clamp01(max(effective_signal, 0.93 * swin_cal_prob + 0.07 * effective_signal))
         if swin_cal_prob >= 0.72:
             neural_notes.append(
                 f"Detektor neural SwinV2 mengidentifikasi pola visual AI generatif tingkat tinggi "
